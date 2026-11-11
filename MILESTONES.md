@@ -8,7 +8,7 @@ Ordered, shippable steps. Each one ends with `cargo test` passing and a binary y
 
 **Goal:** A Rust binary takes over the terminal and always gives it back.
 
-**Scope:** `Cargo.toml` (edition 2021, package `flying-toasters`, clap + crossterm), committed `Cargo.lock`, `main.rs`, `cli.rs` with `--help` / `--version` only, `terminal.rs` with `TerminalGuard` and idempotent `restore()`. Wire the panic hook. No sprites yet. `.gitignore` already excludes `/target` and `.env`.
+**Scope:** `Cargo.toml` (edition 2021, `name = "flying-toasters"`, `license = "MIT"`, clap + crossterm), committed `Cargo.lock`, `main.rs`, `cli.rs` with `--help` / `--version` only, `terminal.rs` with `TerminalGuard` and idempotent `restore()`. Wire the panic hook. No sprites yet. `.gitignore` already excludes `/target` and `.env`. `LICENSE` (MIT, copyright Miguel Abate, 2026) is already in the repo.
 
 **Acceptance:**
 
@@ -39,7 +39,7 @@ Ordered, shippable steps. Each one ends with `cargo test` passing and a binary y
 
 **Goal:** An original toaster flaps, and a piece of toast is recognizable beside it.
 
-**Scope:** `sprite.rs`, `sprites.rs`. Toaster within 20×14 px, three wing frames, ping-pong on a 220 ms clock. Toast within 10×8 px, plain slice, palette from the spec. Blit with transparent index 0 and clipping. Remove the milestone 2 test pixel. One stationary toaster plus one toast is enough on screen.
+**Scope:** `sprite.rs`, `sprites.rs`. Toaster within 20×14 px, three wing frames, ping-pong on a 220 ms clock. Toast within 10×8 px, plain slice with no wings, palette from the spec. Blit with transparent index 0 and clipping. Remove the milestone 2 test pixel. One stationary toaster plus one toast is enough on screen. Sprites are 1× only.
 
 **Acceptance:**
 
@@ -54,7 +54,7 @@ Ordered, shippable steps. Each one ends with `cargo test` passing and a binary y
 
 **Goal:** A small flock flies top-right to bottom-left, wraps cleanly, and reads as layered.
 
-**Scope:** `world.rs`. Subpixel `f32` positions, `dt` clamped to 50 ms, three layers (0.6× / 1.0× / 1.5× speed, far dimmed to 0.65), entry from the top or right edge only, spawn-time AABB rejection (4 px margin, 8 retries), painter's order. Default population 6 with toast ratio 0.33, hardcoded until milestone 5.
+**Scope:** `world.rs`. Subpixel `f32` positions, `dt` clamped to 50 ms, three layers (0.6× / 1.0× / 1.5× speed, far dimmed to 0.65). All sprites stay 1×; layers do not scale the art. Entry from the top or right edge only, spawn-time AABB rejection (4 px margin, 8 retries), painter's order. Default population 6 with toast ratio 0.33, hardcoded until milestone 5.
 
 **Acceptance:**
 
@@ -62,7 +62,7 @@ Ordered, shippable steps. Each one ends with `cargo test` passing and a binary y
 - An entity that walks off the left or bottom respawns off the top or right, never in the interior.
 - Same seed, size, and tick count produce the same positions.
 - On a sparse screen, initial boxes expanded by 4 px do not intersect.
-- Manual: several toasters and some toast cross the screen on straight diagonals; far ones are dimmer and slower; nothing pops in at center.
+- Manual: several toasters and some plain toast cross the screen on straight diagonals at the same pixel size; far ones are dimmer and slower; nothing pops in at center.
 
 ## 5. CLI configuration
 
@@ -70,7 +70,7 @@ Ordered, shippable steps. Each one ends with `cargo test` passing and a binary y
 
 **Goal:** The flags in the spec control the world.
 
-**Scope:** clap flags `--toasters`, `--speed`, `--fps`, `--toast-ratio`, `--color`, `--seed`, with the spec's defaults and ranges. `World::from_config`. `--help` mentions quit, `NO_COLOR`, and `COLORTERM`.
+**Scope:** clap flags `--toasters`, `--speed`, `--fps`, `--toast-ratio`, `--color`, `--seed`, with the spec's defaults and ranges. `World::from_config`. `--help` mentions quit, `NO_COLOR`, and that `--color auto` falls back to 256 colors unless `COLORTERM` indicates truecolor (`--color truecolor` forces it).
 
 **Acceptance:**
 
@@ -101,7 +101,7 @@ Ordered, shippable steps. Each one ends with `cargo test` passing and a binary y
 
 **Goal:** Someone else can install it, read how to run it, and see a GIF.
 
-**Scope:** Package metadata (`description`, `license`, `repository`, `readme`, `rust-version`). `LICENSE` (MIT unless Mike picks otherwise). README rewritten for users: what it is, install, run, flags, terminal requirements, original-art note, and links back to these docs. A short demo GIF (external recorder such as [vhs](https://github.com/charmbracelet/vhs)), with the command that produced it checked in (`demo.tape` or equivalent). Optional: a `cargo test` GitHub Actions workflow on ubuntu-latest.
+**Scope:** Package metadata (`description`, `license = "MIT"`, `repository`, `readme`, `rust-version`). `LICENSE` is already the MIT text, copyright Miguel Abate, 2026; do not swap it. README rewritten for users: a terminal app you start by hand (no OS screensaver integration), install, run, flags, terminal requirements, original-art note, and links back to these docs. A short demo GIF (external recorder such as [vhs](https://github.com/charmbracelet/vhs)), with the command that produced it checked in (`demo.tape` or equivalent). Optional: a `cargo test` GitHub Actions workflow on ubuntu-latest.
 
 **Acceptance:**
 

@@ -17,13 +17,13 @@ Inspired by the classic screensaver of that name. All sprites are original. This
 - Sound or music.
 - Copying or tracing copyrighted sprites, palettes sampled from those sprites, or branded logos.
 - Menus, HUD, settings UI, mouse interaction, config files, network.
-- Installing into OS screensaver frameworks (xscreensaver, GNOME, macOS `.saver`) in v1.
+- OS screensaver integration of any kind. No xscreensaver module, macOS `.saver`, GNOME or KDE screensaver hooks, idle detection, or install-as-screensaver behavior. This is a terminal program the user starts by hand.
 - An in-app GIF recorder. The demo GIF is produced externally (see milestones).
 - Honoring `NO_COLOR`. Output is an image; there is no meaningful monochrome mode. Document this in `--help`.
 
 ## User experience
 
-Launch `flying-toasters` and the animation starts immediately. No menu.
+Launch `flying-toasters` and the animation starts immediately. No menu. Nothing registers the process with the OS; the user starts and stops it themselves.
 
 On start, if stdout is not a tty, print one line to stderr and exit with code 1. Do not enter raw mode.
 
@@ -63,7 +63,7 @@ Depth is three layers, chosen at spawn:
 | Mid | 1.00 | 1.00 |
 | Near | 1.50 | 1.00 |
 
-Draw far, then mid, then near (painter's algorithm). Brightness is applied at blit time; sprite bytes stay canonical. Pixel-doubled "near" sprites are deferred until Mike decides (see open questions). They are expensive on 80×24: a 2× toaster is most of the screen.
+Draw far, then mid, then near (painter's algorithm). Brightness is applied at blit time; sprite bytes stay canonical. Every sprite is drawn at 1×. Layers differ by speed and brightness only. No pixel-doubling and no other sprite scaling.
 
 Respawn when the sprite is fully past the left edge (`x + width < 0`) or fully past the bottom (`y > pixel_height`). New entities enter from off-screen, never pop in mid-frame:
 
@@ -99,9 +99,9 @@ Toaster, side view, facing left (the direction of travel):
 
 Toast:
 
+- Plain slices only. No wings.
 - About 8×6 pixels. Hard cap 10×8.
 - Crust border plus a lighter crumb interior. Distinct from the toaster at a glance.
-- No wings in v1 (open question). A second flapping shape at this size turns into noise.
 
 ### Palette
 
@@ -162,7 +162,7 @@ Truecolor SGR: `38;2;r;g;b` and `48;2;r;g;b`.
 - Locked test vectors: `(0,0,0) → 16`, `(255,255,255) → 255`, `(255,0,0) → 196`, `(128,128,128) → 244`.
 - Ansi256 black follows the terminal palette and may not be pure `#000000`. Truecolor is the path that matches the spec palette.
 
-`--color auto`: use truecolor when `COLORTERM` contains `truecolor` or `24bit`. Otherwise ansi256. `TERM` is not consulted; it is a poor signal. Over SSH, `COLORTERM` is often unset, so auto may pick ansi256 (open question).
+`--color auto`: use truecolor when `COLORTERM` contains `truecolor` or `24bit`. Otherwise ansi256, including over SSH when `COLORTERM` is unset. `TERM` is ignored. `--color truecolor` forces truecolor; `--color ansi256` forces the fallback.
 
 Target frame rate is 30 fps (`--fps`, clamped to 1..=60).
 
@@ -184,7 +184,7 @@ Parser: clap derive. Invalid values are clap's error (exit 2). Defaults match th
 
 Toast count is `round(n * ratio)`; the rest are toasters. Ratio `0` is all toasters, `1` is all toast.
 
-`--help` notes: any key quits; `NO_COLOR` is ignored; `--color auto` needs `COLORTERM` for truecolor.
+`--help` notes: any key quits; `NO_COLOR` is ignored; `--color auto` uses 256 colors unless `COLORTERM` indicates truecolor, and `--color truecolor` forces truecolor.
 
 ## Crates
 
@@ -201,6 +201,14 @@ No `ctrlc` crate unless the Windows handler proves awkward with crossterm alone.
 **Ratatui: do not use it.** The screen is a pixel framebuffer, not widgets or layout. Ratatui's cell `Buffer` and diff overlap what we need, but we would still write the half-block blitter and then translate into Ratatui's buffer and `CrosstermBackend`. Diff quality is the flicker strategy, and it should live in our code where we can test it. Ratatui is worth revisiting only if we add a real text UI.
 
 Rust edition 2021. Planning MSRV: 1.74 (confirm when `Cargo.toml` is written). Commit `Cargo.lock`; this is a binary, not a library.
+
+Planned `[package]` metadata:
+
+- `name = "flying-toasters"` (binary name matches; the GitHub repo stays `flying_toasters`)
+- `license = "MIT"`
+- `repository` pointing at `flying_toasters`
+
+`LICENSE` in the repo is the MIT text, copyright Miguel Abate, 2026.
 
 ## Architecture
 
@@ -269,13 +277,13 @@ crossterm is the only platform layer. Do not call `termios` or Win32 directly un
 - **Linux.** Primary target. Truecolor in kitty, wezterm, alacritty, ghostty, gnome-terminal / VTE, foot. Alternate screen and `SIGWINCH` go through crossterm.
 - **macOS.** iTerm2, kitty, WezTerm, Alacritty behave like Linux. Apple Terminal.app truecolor support depends on the macOS version; if auto-detect falls back to ansi256, `--color truecolor` is the override. Confirm alternate-screen restore against Terminal.app when a Mac is available.
 - **Windows.** Windows Terminal is the supported host. crossterm turns on `ENABLE_VIRTUAL_TERMINAL_PROCESSING`. Classic `cmd.exe` without VT is unsupported. Ctrl-C must hit `restore()` even when it arrives as a console control event rather than a key.
-- **SSH.** The remote program only emits bytes; color quality is the local emulator's. `COLORTERM` is often not forwarded, so `--color auto` may select ansi256. Document the explicit flag.
+- **SSH.** The remote program only emits bytes; color quality is the local emulator's. `COLORTERM` is often not forwarded, so `--color auto` selects ansi256. Pass `--color truecolor` when the local emulator supports it.
 
-## Open questions
+## Decisions
 
-1. **Toast shape.** Recommendation: plain slices in v1, no wings. Prefer winged toast instead?
-2. **Near-layer scale.** Recommendation: speed and brightness only. Add 2× pixel-doubled near toasters? They dominate an 80×24 screen.
-3. **License.** Recommendation: MIT. Prefer Apache-2.0?
-4. **Binary name.** Recommendation: package and bin `flying-toasters`; the GitHub repo can stay `flying_toasters`. Any objection?
-5. **OS screensaver bundles** (xscreensaver, macOS `.saver`) are out of v1. Confirm, or should a milestone own that?
-6. **`COLORTERM` over SSH** is often missing, so `--color auto` falls back to ansi256. Accept that, or treat any tty as truecolor unless `--color ansi256` is set?
+1. **Toast.** Plain slices. No winged toast.
+2. **Depth.** Speed and brightness only. All sprites are 1×. No pixel-doubling or other scaling.
+3. **License.** MIT. Copyright Miguel Abate, 2026. `Cargo.toml` will set `license = "MIT"`.
+4. **Names.** Package and binary are `flying-toasters`. The repo stays `flying_toasters`.
+5. **OS integration.** None. No xscreensaver, `.saver`, idle detection, or system hooks. The user starts the terminal app manually.
+6. **Color.** `--color auto` uses 256 colors when `COLORTERM` does not indicate truecolor. `--color truecolor` forces truecolor.
