@@ -8,12 +8,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux:
-    name: fmt, clippy, build, test
+  stable:
+    name: stable fmt, clippy, build, test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: fmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: build
+        run: cargo build --locked
+      - name: test
+        run: cargo test --locked
+
+  msrv:
+    name: rust 1.74 fmt, clippy, build, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.74.0
         with:
           components: rustfmt, clippy
       - name: fmt
