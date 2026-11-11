@@ -1,0 +1,22 @@
+[package]
+name = "flying-toasters"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+description = "Flying toasters in the terminal"
+repository = "https://github.com/miguelabate/flying_toasters"
+readme = "README.md"
+
+[dependencies]
+# ~4.5 keeps the planned MSRV (1.74). clap 4.6 requires Rust 1.85.
+clap = { version = "~4.5.61", features = ["derive"] }
+# clap 4.5 accepts clap_lex ^1.0, and 1.1 raises the MSRV to 1.85.
+clap_lex = "=1.0.1"
+crossterm = "0.28"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
