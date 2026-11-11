@@ -8,6 +8,9 @@ use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event, KeyEventKind};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::queue;
@@ -119,6 +122,30 @@ fn queue_hidden_black_frame(out: &mut impl Write) -> io::Result<()> {
         MoveTo(0, 0),
     )?;
     Ok(())
+}
+
+/// Wait until `timeout` elapses or the user quits.
+///
+/// Returns `true` when a key press (including Ctrl-C as a byte) or a paste
+/// should end the session. Resize and key-release events are ignored, and the
+/// wait is `event::poll`, so an idle frame sleeps instead of spinning.
+pub fn poll_quit(timeout: Duration) -> io::Result<bool> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(false);
+        }
+        if event::poll(deadline.saturating_duration_since(now))? {
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => return Ok(true),
+                Event::Paste(_) => return Ok(true),
+                _ => {}
+            }
+        } else {
+            return Ok(false);
+        }
+    }
 }
 
 /// Install a panic hook that restores the terminal before the default printer.
@@ -276,8 +303,9 @@ mod test_restore {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     thread_local! {
-        // `const { ... }` would satisfy clippy, but that syntax needs Rust 1.79
-        // and the planned MSRV is 1.74.
+        // `const { ... }` would satisfy newer clippy, but that syntax needs Rust 1.79.
+        // The inner allow is unknown to the 1.74 clippy, so unknown_lints stays too.
+        #[allow(unknown_lints)]
         #[allow(clippy::missing_const_for_thread_local)]
         static SUPPRESS: Cell<bool> = Cell::new(false);
     }

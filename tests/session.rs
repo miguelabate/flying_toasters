@@ -130,8 +130,15 @@ mod pty {
     }
 
     fn spawn_on_pty(pty: &Pty) -> Child {
+        spawn_with_colorterm(pty, None)
+    }
+
+    fn spawn_with_colorterm(pty: &Pty, colorterm: Option<&str>) -> Child {
         let slave_fd = pty.slave_fd;
         let mut cmd = Command::new(flying_toasters_bin());
+        if let Some(value) = colorterm {
+            cmd.env("COLORTERM", value);
+        }
         unsafe {
             cmd.pre_exec(move || {
                 if libc::setsid() < 0 {
@@ -316,5 +323,98 @@ mod pty {
         );
         assert_restored(&output);
         assert_termios_restored(&pty);
+    }
+
+    #[test]
+    fn moving_pixel_diffs_without_a_full_screen_clear() {
+        let mut pty = Pty::open();
+        let mut child = spawn_with_colorterm(&pty, Some("truecolor"));
+        let mut seen = Vec::new();
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "timed out waiting for two frames.\noutput: {}\nstderr: {}",
+                    String::from_utf8_lossy(&seen),
+                    read_stderr(&mut child)
+                );
+            }
+            read_available(&mut pty.master, &mut seen);
+            let text = String::from_utf8_lossy(&seen);
+            if text.matches("\u{1b}[?2026l").count() >= 2 {
+                break;
+            }
+            if child.try_wait().expect("try_wait").is_some() {
+                panic!(
+                    "exited before two frames.\noutput: {}\nstderr: {}",
+                    String::from_utf8_lossy(&seen),
+                    read_stderr(&mut child)
+                );
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let text = String::from_utf8_lossy(&seen);
+        let frames = sync_frames(&text);
+        assert!(frames.len() >= 2, "{text:?}");
+        let first_blocks = frames[0].chars().filter(|ch| *ch == '\u{2580}').count();
+        let second_blocks = frames[1].chars().filter(|ch| *ch == '\u{2580}').count();
+        assert!(
+            first_blocks > 100,
+            "first frame should paint the screen: {first_blocks}"
+        );
+        assert!(
+            second_blocks <= 4,
+            "second frame should be a small diff, got {second_blocks}: {}",
+            frames[1]
+        );
+        assert!(frames[1].contains("38;2;255;176;32"), "{}", frames[1]);
+        assert!(frames[1].contains("38;2;0;0;0"), "{}", frames[1]);
+        assert!(!frames[0].contains("\u{1b}[2J"), "{}", frames[0]);
+        assert!(!frames[1].contains("\u{1b}[2J"), "{}", frames[1]);
+        assert!(!frames[0].contains("\u{1b}[0m"), "{}", frames[0]);
+        assert_eq!(
+            text.matches("\u{1b}[2J").count(),
+            1,
+            "startup clear is the only full-screen clear"
+        );
+
+        pty.master.write_all(b"q").expect("quit");
+        pty.master.flush().expect("flush quit");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("did not exit after q");
+            }
+            read_available(&mut pty.master, &mut seen);
+            thread::sleep(Duration::from_millis(10));
+        };
+        read_available(&mut pty.master, &mut seen);
+        assert!(status.success(), "{status:?} {}", read_stderr(&mut child));
+        assert_restored(&seen);
+        assert_termios_restored(&pty);
+    }
+
+    fn sync_frames(text: &str) -> Vec<&str> {
+        let mut frames = Vec::new();
+        let mut rest = text;
+        let begin = "\u{1b}[?2026h";
+        let end = "\u{1b}[?2026l";
+        while let Some(start) = rest.find(begin) {
+            let after = &rest[start..];
+            let Some(end_at) = after.find(end) else {
+                break;
+            };
+            let close = end_at + end.len();
+            frames.push(&after[..close]);
+            rest = &after[close..];
+        }
+        frames
     }
 }
