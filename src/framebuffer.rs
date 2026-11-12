@@ -67,11 +67,23 @@ impl Framebuffer {
     }
 
     pub fn set_pixel(&mut self, x: u16, y: u16, color: Rgb) {
-        if x >= self.cols || y >= self.pixel_rows() {
-            return;
+        if let Some(index) = self.pixel_index(x, y) {
+            self.pixels[index] = color;
         }
-        let cols = self.cols as usize;
-        self.pixels[y as usize * cols + x as usize] = color;
+    }
+
+    #[cfg(test)]
+    pub fn pixel(&self, x: u16, y: u16) -> Rgb {
+        self.pixel_index(x, y)
+            .map(|index| self.pixels[index])
+            .unwrap_or(Rgb::BLACK)
+    }
+
+    fn pixel_index(&self, x: u16, y: u16) -> Option<usize> {
+        if x >= self.cols || y >= self.pixel_rows() {
+            return None;
+        }
+        Some(y as usize * self.cols as usize + x as usize)
     }
 
     /// Encode, diff into the reused string, and swap the cell buffers.

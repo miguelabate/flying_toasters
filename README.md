@@ -1,8 +1,16 @@
 # flying-toasters
 
-A small terminal screensaver in the spirit of Flying Toasters: winged toasters and pieces of toast drift diagonally across a black screen. Sprites are original pixel art, drawn with Unicode half-block characters so each cell shows two pixels (foreground = top, background = bottom).
+A small terminal screensaver in the spirit of Flying Toasters. The sprites are original pixel art, drawn with Unicode half-block characters so each cell shows two pixels (foreground = top, background = bottom).
 
-The binary takes over a terminal, draws with Unicode half-blocks (`▀`, two pixels per cell), and restores the terminal on any key, Ctrl-C, or panic. Sprites and the rest of the tuning flags are still ahead; see the milestones.
+The binary takes over a terminal and draws original pixel-art toasters in a 3/4 view, with feathered wings that flap on a 220 ms clock, and a plain slice of toast. Half-blocks (`▀`) put two pixels in each cell. Any key or Ctrl-C restores the terminal. Density, speed, and the other tuning flags are still ahead.
+
+```
+cargo run
+cargo run -- --color truecolor
+cargo run -- --color ansi256
+```
+
+`--color auto` (the default) uses truecolor when `COLORTERM` contains `truecolor` or `24bit`, and 256 colors otherwise.
 
 - [SPEC.md](SPEC.md) — product and technical spec
 - [MILESTONES.md](MILESTONES.md) — ordered, shippable milestones

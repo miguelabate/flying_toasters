@@ -1,22 +1,31 @@
 //! Flying toasters terminal screensaver.
 //!
-//! The frame loop diffs a half-block framebuffer. A moving pixel stands in
-//! for sprites until milestone 3.
+//! The frame loop diffs a half-block framebuffer. A few stationary toasters
+//! flap their wings, and one plain slice of toast sits with them, until
+//! milestone 4 gives the flock real motion.
 
 mod cli;
 mod color;
 mod framebuffer;
+mod sprite;
+mod sprites;
 mod terminal;
 
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use color::Rgb;
 use framebuffer::Framebuffer;
+use sprite::{blit, wing_frame, WING_PERIOD};
+use sprites::{PALETTE, TOAST, TOASTER};
 
-/// Placeholder motion. Milestone 5 replaces this with `--fps`.
+/// Fixed until `--fps` arrives in milestone 5.
 const FRAME_BUDGET: Duration = Duration::from_nanos(1_000_000_000 / 30);
+
+/// Fixed demo layout: fraction of the free space, and a wing-clock offset.
+/// The sprites are 32px wide, so on an 80-column terminal the top pair sits
+/// at the left and right edges and the third toaster drops to the bottom.
+const TOASTER_LAYOUT: [(f32, f32, u64); 3] = [(0.0, 0.0, 0), (1.0, 0.0, 55), (0.28, 1.0, 110)];
 
 fn main() -> ExitCode {
     // clap exits on its own for `--help` and `--version`.
@@ -45,18 +54,17 @@ fn run(config: &cli::Config) -> io::Result<()> {
 
     let mode = config.color_mode();
     let mut fb = Framebuffer::new(cols, rows);
-    let mut frame_index: u64 = 0;
+    let clock = Instant::now();
     loop {
         let started = Instant::now();
         fb.clear();
-        draw_test_pixel(&mut fb, frame_index);
+        draw_demo(&mut fb, clock.elapsed());
         let frame = fb.present(mode);
         if !frame.is_empty() {
             let mut out = io::stdout().lock();
             out.write_all(frame.as_bytes())?;
             out.flush()?;
         }
-        frame_index = frame_index.wrapping_add(1);
         let remaining = FRAME_BUDGET.saturating_sub(started.elapsed());
         if terminal::poll_quit(remaining)? {
             break;
@@ -65,16 +73,32 @@ fn run(config: &cli::Config) -> io::Result<()> {
     Ok(())
 }
 
-/// One bright pixel walking in row-major order. Milestone 3 deletes this.
-fn draw_test_pixel(fb: &mut Framebuffer, frame: u64) {
-    let cols = u64::from(fb.cols());
-    let pixel_rows = u64::from(fb.pixel_rows());
-    if cols == 0 || pixel_rows == 0 {
-        return;
+/// Stationary toasters and one slice of toast. Wings use the wall clock.
+fn draw_demo(fb: &mut Framebuffer, elapsed: Duration) {
+    let screen_w = i32::from(fb.cols());
+    let screen_h = i32::from(fb.pixel_rows());
+    for (frac_x, frac_y, phase_ms) in TOASTER_LAYOUT {
+        let frame = wing_frame(
+            elapsed.saturating_add(Duration::from_millis(phase_ms)),
+            WING_PERIOD,
+        );
+        let toaster = TOASTER[frame];
+        let x = place(screen_w, i32::from(toaster.width), frac_x);
+        let y = place(screen_h, i32::from(toaster.height), frac_y);
+        blit(fb, toaster, x as f32, y as f32, &PALETTE);
     }
-    let x = (frame % cols) as u16;
-    let y = ((frame / cols) % pixel_rows) as u16;
-    fb.set_pixel(x, y, Rgb::new(255, 176, 32));
+    let x = place(screen_w, i32::from(TOAST.width), 0.55);
+    let y = place(screen_h, i32::from(TOAST.height), 0.42);
+    blit(fb, &TOAST, x as f32, y as f32, &PALETTE);
+}
+
+fn place(screen: i32, sprite: i32, frac: f32) -> i32 {
+    let room = screen - sprite;
+    if room <= 0 {
+        0
+    } else {
+        (frac * room as f32) as i32
+    }
 }
 
 #[cfg(test)]
@@ -86,20 +110,43 @@ mod tests {
         frame.chars().filter(|ch| *ch == '\u{2580}').count()
     }
 
-    #[test]
-    fn test_pixel_second_frame_is_a_small_diff() {
-        let mut fb = Framebuffer::new(8, 3);
-        fb.clear();
-        draw_test_pixel(&mut fb, 0);
-        let first = fb.present(ColorMode::Truecolor).to_string();
-        fb.clear();
-        draw_test_pixel(&mut fb, 1);
-        let second = fb.present(ColorMode::Truecolor).to_string();
+    fn rendered(mode: ColorMode, elapsed: Duration) -> String {
+        let mut fb = Framebuffer::new(80, 24);
+        draw_demo(&mut fb, elapsed);
+        fb.present(mode).to_string()
+    }
 
-        assert!(half_blocks(&first) > 8, "{first:?}");
-        assert!(half_blocks(&second) <= 4, "{second:?}");
-        assert!(second.contains('\u{2580}'), "{second:?}");
-        assert!(!second.contains("\u{1b}[2J"), "{second:?}");
-        assert!(!second.contains("\u{1b}[0m"), "{second:?}");
+    #[test]
+    fn flap_dirties_wings_without_redrawing_the_screen() {
+        let mut fb = Framebuffer::new(80, 24);
+        draw_demo(&mut fb, Duration::ZERO);
+        let first = fb.present(ColorMode::Truecolor).to_string();
+        draw_demo(&mut fb, Duration::ZERO);
+        assert!(fb.present(ColorMode::Truecolor).is_empty());
+
+        draw_demo(&mut fb, Duration::from_millis(55));
+        let second = fb.present(ColorMode::Truecolor).to_string();
+        assert!(half_blocks(&second) > 0, "{second}");
+        assert!(half_blocks(&second) < half_blocks(&first) / 2, "{second}");
+        assert!(!second.contains("\u{1b}[2J"), "{second}");
+        assert!(!second.contains("\u{1b}[0m"), "{second}");
+    }
+
+    #[test]
+    fn demo_colors_match_the_mode() {
+        let truecolor = rendered(ColorMode::Truecolor, Duration::ZERO);
+        assert!(truecolor.contains("2;150;156;158"), "chrome");
+        assert!(truecolor.contains("2;255;140;40"), "slot");
+        assert!(truecolor.contains("2;92;86;48"), "olive side");
+        assert!(truecolor.contains("2;206;138;58"), "toast");
+        assert!(truecolor.contains("2;250;248;242"), "wing");
+
+        let indexed = rendered(ColorMode::Ansi256, Duration::ZERO);
+        assert!(indexed.contains("5;246"), "chrome ansi");
+        assert!(indexed.contains("5;208"), "slot ansi");
+        assert!(indexed.contains("5;58"), "olive ansi");
+        assert!(indexed.contains("5;173"), "toast ansi");
+        assert!(indexed.contains("5;255"), "wing ansi");
+        assert!(!indexed.contains("38;2;"), "{indexed}");
     }
 }

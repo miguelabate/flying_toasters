@@ -130,12 +130,13 @@ mod pty {
     }
 
     fn spawn_on_pty(pty: &Pty) -> Child {
-        spawn_with_colorterm(pty, None)
+        spawn_session(pty, None, &[])
     }
 
-    fn spawn_with_colorterm(pty: &Pty, colorterm: Option<&str>) -> Child {
+    fn spawn_session(pty: &Pty, colorterm: Option<&str>, args: &[&str]) -> Child {
         let slave_fd = pty.slave_fd;
         let mut cmd = Command::new(flying_toasters_bin());
+        cmd.args(args);
         if let Some(value) = colorterm {
             cmd.env("COLORTERM", value);
         }
@@ -326,9 +327,10 @@ mod pty {
     }
 
     #[test]
-    fn moving_pixel_diffs_without_a_full_screen_clear() {
+    fn wing_flap_diffs_without_a_full_screen_clear() {
         let mut pty = Pty::open();
-        let mut child = spawn_with_colorterm(&pty, Some("truecolor"));
+        // COLORTERM does not say truecolor; the flag forces it.
+        let mut child = spawn_session(&pty, Some("dumb"), &["--color", "truecolor"]);
         let mut seen = Vec::new();
         let start = Instant::now();
         loop {
@@ -366,12 +368,21 @@ mod pty {
             "first frame should paint the screen: {first_blocks}"
         );
         assert!(
-            second_blocks <= 4,
-            "second frame should be a small diff, got {second_blocks}: {}",
+            second_blocks > 0 && second_blocks < first_blocks / 2,
+            "flap should be a partial diff, first {first_blocks} second {second_blocks}: {}",
             frames[1]
         );
-        assert!(frames[1].contains("38;2;255;176;32"), "{}", frames[1]);
-        assert!(frames[1].contains("38;2;0;0;0"), "{}", frames[1]);
+        assert!(frames[0].contains("2;150;156;158"), "chrome: {}", frames[0]);
+        assert!(frames[0].contains("2;255;140;40"), "slot: {}", frames[0]);
+        assert!(frames[0].contains("2;206;138;58"), "toast: {}", frames[0]);
+        assert!(
+            frames[1].contains("2;250;248;242")
+                || frames[1].contains("2;186;180;168")
+                || frames[1].contains("2;132;126;116"),
+            "{}",
+            frames[1]
+        );
+        assert!(frames[1].contains("2;0;0;0"), "{}", frames[1]);
         assert!(!frames[0].contains("\u{1b}[2J"), "{}", frames[0]);
         assert!(!frames[1].contains("\u{1b}[2J"), "{}", frames[1]);
         assert!(!frames[0].contains("\u{1b}[0m"), "{}", frames[0]);
@@ -399,6 +410,60 @@ mod pty {
         assert!(status.success(), "{status:?} {}", read_stderr(&mut child));
         assert_restored(&seen);
         assert_termios_restored(&pty);
+    }
+
+    #[test]
+    fn ansi256_flag_overrides_truecolor_colorterm() {
+        let mut pty = Pty::open();
+        let mut child = spawn_session(&pty, Some("truecolor"), &["--color", "ansi256"]);
+        let mut seen = Vec::new();
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "timed out waiting for a frame.\noutput: {}\nstderr: {}",
+                    String::from_utf8_lossy(&seen),
+                    read_stderr(&mut child)
+                );
+            }
+            read_available(&mut pty.master, &mut seen);
+            if String::from_utf8_lossy(&seen).contains("\u{1b}[?2026l") {
+                break;
+            }
+            if child.try_wait().expect("try_wait").is_some() {
+                panic!(
+                    "exited before a frame.\noutput: {}\nstderr: {}",
+                    String::from_utf8_lossy(&seen),
+                    read_stderr(&mut child)
+                );
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let text = String::from_utf8_lossy(&seen);
+        let frames = sync_frames(&text);
+        assert!(!frames.is_empty(), "{text}");
+        assert!(frames[0].contains("5;246"), "chrome: {}", frames[0]);
+        assert!(frames[0].contains("5;208"), "slot: {}", frames[0]);
+        assert!(frames[0].contains("5;173"), "toast: {}", frames[0]);
+        assert!(frames[0].contains("5;255"), "wing: {}", frames[0]);
+        assert!(!frames[0].contains("38;2;"), "{}", frames[0]);
+
+        pty.master.write_all(b"q").expect("quit");
+        pty.master.flush().expect("flush quit");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if child.try_wait().expect("try_wait").is_some() {
+                break;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn sync_frames(text: &str) -> Vec<&str> {
