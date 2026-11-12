@@ -1,0 +1,531 @@
+//! Flock motion, spawning, and depth.
+//!
+//! Sprites fly from the top-right toward the bottom-left. Far ones are slower
+//! and dimmer. Nothing is scaled. A fixed seed reproduces the same paths;
+//! milestone 5 will expose that seed on the command line.
+
+use std::time::Duration;
+
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+
+use crate::framebuffer::Framebuffer;
+use crate::sprite::{blit, blit_with_brightness, wing_frame, WING_PERIOD};
+use crate::sprites::{PALETTE, TOAST, TOASTER};
+
+/// Mid-layer velocity at speed 1. Pixels per second. x decreases, y increases.
+pub const BASE_VX: f32 = -10.0;
+pub const BASE_VY: f32 = 4.0;
+
+/// A hitch longer than this does not teleport sprites.
+pub const DT_MAX: f32 = 0.05;
+
+const SPAWN_MARGIN: f32 = 2.0;
+const SEPARATION: f32 = 4.0;
+const SPAWN_TRIES: usize = 8;
+
+pub const DEFAULT_COUNT: usize = 6;
+pub const DEFAULT_SPEED: f32 = 1.0;
+pub const DEFAULT_TOAST_RATIO: f32 = 0.33;
+
+/// Knobs milestone 5 will hang flags on. `seed` is the only one the app
+/// varies today (entropy); the rest stay at the spec defaults.
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    pub seed: u64,
+    pub count: usize,
+    pub speed: f32,
+    pub toast_ratio: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            count: DEFAULT_COUNT,
+            speed: DEFAULT_SPEED,
+            toast_ratio: DEFAULT_TOAST_RATIO,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Toaster,
+    Toast,
+}
+
+impl Kind {
+    fn size(self) -> (f32, f32) {
+        let sprite = match self {
+            Self::Toaster => TOASTER[0],
+            Self::Toast => &TOAST,
+        };
+        (f32::from(sprite.width), f32::from(sprite.height))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Far,
+    Mid,
+    Near,
+}
+
+impl Layer {
+    fn from_index(index: usize) -> Self {
+        match index % 3 {
+            0 => Self::Far,
+            1 => Self::Mid,
+            _ => Self::Near,
+        }
+    }
+
+    pub fn speed(self) -> f32 {
+        match self {
+            Self::Far => 0.6,
+            Self::Mid => 1.0,
+            Self::Near => 1.5,
+        }
+    }
+
+    /// Far sprites are dimmed. Mid and near stay at the canonical palette.
+    pub fn brightness(self) -> f32 {
+        match self {
+            Self::Far => 0.65,
+            Self::Mid | Self::Near => 1.0,
+        }
+    }
+
+    /// `220 / layer_speed` milliseconds, clamped so far wings still flap and
+    /// near wings do not buzz.
+    pub fn wing_period(self) -> Duration {
+        let base = WING_PERIOD.as_millis() as f32;
+        let ms = (base / self.speed()).round() as u64;
+        Duration::from_millis(ms.clamp(140, 360))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Entity {
+    kind: Kind,
+    layer: Layer,
+    x: f32,
+    y: f32,
+    flap_offset_ms: u64,
+}
+
+/// One flock. Positions are subpixel `f32`.
+pub struct World {
+    rng: StdRng,
+    pixel_w: f32,
+    pixel_h: f32,
+    speed: f32,
+    entities: Vec<Entity>,
+}
+
+impl World {
+    pub fn new(settings: Settings, pixel_width: u16, pixel_height: u16) -> Self {
+        let mut world = Self {
+            rng: StdRng::seed_from_u64(settings.seed),
+            pixel_w: f32::from(pixel_width),
+            pixel_h: f32::from(pixel_height),
+            speed: settings.speed,
+            entities: Vec::with_capacity(settings.count),
+        };
+        let toast = toast_count(settings.count, settings.toast_ratio);
+        for index in 0..settings.count {
+            let kind = if index < toast {
+                Kind::Toast
+            } else {
+                Kind::Toaster
+            };
+            let layer = Layer::from_index(index);
+            let offset = world.gen_f32(0.0, 220.0) as u64;
+            let entity = world.spawn_entity(kind, layer, offset, None);
+            world.entities.push(entity);
+        }
+        world
+    }
+
+    /// Live sessions. Tests pass [`Settings::seed`] through [`World::new`].
+    pub fn with_entropy(pixel_width: u16, pixel_height: u16) -> Self {
+        Self::new(
+            Settings {
+                seed: rand::random(),
+                ..Settings::default()
+            },
+            pixel_width,
+            pixel_height,
+        )
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, DT_MAX)
+        } else {
+            DT_MAX
+        };
+        let speed = self.speed;
+        for entity in &mut self.entities {
+            let scale = entity.layer.speed();
+            entity.x += BASE_VX * speed * scale * dt;
+            entity.y += BASE_VY * speed * scale * dt;
+        }
+        for index in 0..self.entities.len() {
+            if self.is_off(index) {
+                self.respawn(index);
+            }
+        }
+    }
+
+    /// Far, then mid, then near. Brightness is applied at blit time.
+    pub fn draw(&self, fb: &mut Framebuffer, elapsed: Duration) {
+        for layer in [Layer::Far, Layer::Mid, Layer::Near] {
+            for entity in &self.entities {
+                if entity.layer != layer {
+                    continue;
+                }
+                let sprite = match entity.kind {
+                    Kind::Toast => &TOAST,
+                    Kind::Toaster => {
+                        let clock =
+                            elapsed.saturating_add(Duration::from_millis(entity.flap_offset_ms));
+                        TOASTER[wing_frame(clock, layer.wing_period())]
+                    }
+                };
+                let brightness = layer.brightness();
+                if brightness >= 1.0 {
+                    blit(fb, sprite, entity.x, entity.y, &PALETTE);
+                } else {
+                    blit_with_brightness(fb, sprite, entity.x, entity.y, &PALETTE, brightness);
+                }
+            }
+        }
+    }
+
+    fn is_off(&self, index: usize) -> bool {
+        let entity = &self.entities[index];
+        let (width, _) = entity.kind.size();
+        entity.x + width < 0.0 || entity.y > self.pixel_h
+    }
+
+    fn respawn(&mut self, index: usize) {
+        let kind = self.entities[index].kind;
+        let layer = self.entities[index].layer;
+        let offset = self.entities[index].flap_offset_ms;
+        let entity = self.spawn_entity(kind, layer, offset, Some(index));
+        self.entities[index] = entity;
+    }
+
+    fn spawn_entity(
+        &mut self,
+        kind: Kind,
+        layer: Layer,
+        flap_offset_ms: u64,
+        skip: Option<usize>,
+    ) -> Entity {
+        let mut chosen = self.random_entry(kind, layer, flap_offset_ms);
+        for _ in 1..SPAWN_TRIES {
+            if !self.hits(skip, &chosen) {
+                return chosen;
+            }
+            chosen = self.random_entry(kind, layer, flap_offset_ms);
+        }
+        chosen
+    }
+
+    fn random_entry(&mut self, kind: Kind, layer: Layer, flap_offset_ms: u64) -> Entity {
+        let (_, height) = kind.size();
+        let (x, y) = if self.rng.gen_bool(0.5) {
+            let y = self.gen_f32(0.0, self.pixel_h * 0.7);
+            (self.pixel_w + SPAWN_MARGIN, y)
+        } else {
+            let x = self.gen_f32(self.pixel_w * 0.3, self.pixel_w);
+            (x, -height - SPAWN_MARGIN)
+        };
+        Entity {
+            kind,
+            layer,
+            x,
+            y,
+            flap_offset_ms,
+        }
+    }
+
+    fn gen_f32(&mut self, lo: f32, hi: f32) -> f32 {
+        if hi <= lo {
+            lo
+        } else {
+            self.rng.gen_range(lo..hi)
+        }
+    }
+
+    fn hits(&self, skip: Option<usize>, candidate: &Entity) -> bool {
+        self.entities
+            .iter()
+            .enumerate()
+            .any(|(index, other)| skip != Some(index) && expanded_overlap(candidate, other))
+    }
+}
+
+fn expanded_overlap(a: &Entity, b: &Entity) -> bool {
+    let (aw, ah) = a.kind.size();
+    let (bw, bh) = b.kind.size();
+    inflate(a.x, a.y, aw, ah).intersects(inflate(b.x, b.y, bw, bh))
+}
+
+struct Rect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Rect {
+    fn intersects(self, other: Self) -> bool {
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
+    }
+}
+
+fn inflate(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        x: x - SEPARATION,
+        y: y - SEPARATION,
+        w: w + SEPARATION * 2.0,
+        h: h + SEPARATION * 2.0,
+    }
+}
+
+/// `round(count * ratio)`, clamped to `0..=count`.
+pub fn toast_count(count: usize, ratio: f32) -> usize {
+    if count == 0 || !ratio.is_finite() || ratio <= 0.0 {
+        return 0;
+    }
+    let rounded = (count as f32 * ratio).round();
+    if rounded >= count as f32 {
+        count
+    } else {
+        rounded as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::{scale_rgb, ColorMode};
+    use crate::framebuffer::Framebuffer;
+    use crate::sprites::PALETTE;
+
+    fn settings(seed: u64, count: usize) -> Settings {
+        Settings {
+            seed,
+            count,
+            ..Settings::default()
+        }
+    }
+
+    fn mid_at(x: f32, y: f32) -> Entity {
+        Entity {
+            kind: Kind::Toaster,
+            layer: Layer::Mid,
+            x,
+            y,
+            flap_offset_ms: 0,
+        }
+    }
+
+    #[test]
+    fn step_moves_by_velocity_times_dt_and_clamps() {
+        let mut world = World::new(settings(1, 1), 800, 600);
+        world.entities[0] = mid_at(100.0, 50.0);
+        world.step(0.01);
+        assert!((world.entities[0].x - 99.9).abs() < 1e-3);
+        assert!((world.entities[0].y - 50.04).abs() < 1e-3);
+
+        world.entities[0].layer = Layer::Far;
+        let x = world.entities[0].x;
+        let y = world.entities[0].y;
+        world.step(1.0);
+        let dt = DT_MAX;
+        assert!((world.entities[0].x - (x + BASE_VX * 0.6 * dt)).abs() < 1e-3);
+        assert!((world.entities[0].y - (y + BASE_VY * 0.6 * dt)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn leaving_respawns_off_the_top_or_right() {
+        for (x, y) in [(-1_000.0, 10.0), (20.0, 10_000.0)] {
+            let mut world = World::new(settings(5, 1), 400, 300);
+            world.entities[0].x = x;
+            world.entities[0].y = y;
+            world.step(0.0);
+            let entity = world.entities[0];
+            let (_, height) = entity.kind.size();
+            let from_right = (entity.x - (400.0 + SPAWN_MARGIN)).abs() < 0.02
+                && (0.0..400.0 * 0.7).contains(&entity.y);
+            let from_top = (entity.y - (-height - SPAWN_MARGIN)).abs() < 0.02
+                && entity.x >= 400.0 * 0.3 - 0.02
+                && entity.x <= 400.0 + 0.02;
+            assert!(from_right || from_top, "{entity:?}");
+            let interior =
+                entity.x >= 0.0 && entity.x < 400.0 && entity.y >= 0.0 && entity.y < 300.0;
+            assert!(!interior, "{entity:?}");
+        }
+    }
+
+    #[test]
+    fn same_seed_matches_and_a_sparse_flock_is_separated() {
+        let mut first = World::new(settings(42, 6), 2400, 1800);
+        let mut second = World::new(settings(42, 6), 2400, 1800);
+        assert_eq!(toast_count(6, 0.33), 2);
+        assert_eq!(
+            first
+                .entities
+                .iter()
+                .filter(|e| e.kind == Kind::Toast)
+                .count(),
+            2
+        );
+        for _ in 0..30 {
+            first.step(0.016);
+            second.step(0.016);
+        }
+        for (a, b) in first.entities.iter().zip(&second.entities) {
+            assert_eq!(a.x.to_bits(), b.x.to_bits());
+            assert_eq!(a.y.to_bits(), b.y.to_bits());
+            assert_eq!(a.layer, b.layer);
+            assert_eq!(a.kind, b.kind);
+        }
+        for i in 0..first.entities.len() {
+            for j in (i + 1)..first.entities.len() {
+                assert!(
+                    !expanded_overlap(&first.entities[i], &first.entities[j]),
+                    "spawn overlap {i} {j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overlap_rejects_a_candidate_then_allows_flight() {
+        let mut world = World::new(settings(1, 1), 400, 300);
+        world.entities[0] = mid_at(100.0, 40.0);
+        let blocked = mid_at(100.0, 40.0);
+        assert!(expanded_overlap(&world.entities[0], &blocked));
+        let clear = mid_at(300.0, 200.0);
+        assert!(!expanded_overlap(&world.entities[0], &clear));
+        // After they spawn apart, stepping them into each other is allowed.
+        world.entities.push(clear);
+        world.entities[1].x = 100.0;
+        world.entities[1].y = 40.0;
+        world.step(0.01);
+        assert!(
+            expanded_overlap(&world.entities[0], &world.entities[1]),
+            "flight may overlap; spawn is the only rejection"
+        );
+    }
+
+    #[test]
+    fn draw_order_is_far_then_near_and_far_is_dimmer() {
+        let mut world = World::new(settings(1, 0), 200, 80);
+        world.entities.push(Entity {
+            kind: Kind::Toaster,
+            layer: Layer::Far,
+            x: 4.0,
+            y: 4.0,
+            flap_offset_ms: 0,
+        });
+        world.entities.push(Entity {
+            kind: Kind::Toaster,
+            layer: Layer::Near,
+            x: 4.0,
+            y: 4.0,
+            flap_offset_ms: 0,
+        });
+        let (sx, sy, index) = first_opaque(TOASTER[0]);
+        let mut fb = Framebuffer::new(200, 40);
+        world.draw(&mut fb, Duration::ZERO);
+        let on_top = fb.pixel(4 + sx, 4 + sy);
+        assert_eq!(on_top, PALETTE[usize::from(index)]);
+
+        world.entities.pop();
+        fb.clear();
+        world.draw(&mut fb, Duration::ZERO);
+        let dim = fb.pixel(4 + sx, 4 + sy);
+        assert_eq!(dim, scale_rgb(PALETTE[usize::from(index)], 0.65));
+        assert_ne!(dim, on_top);
+
+        fb.clear();
+        world.draw(&mut fb, Duration::ZERO);
+        let frame = fb.present(ColorMode::Ansi256).to_string();
+        let scaled = scale_rgb(PALETTE[usize::from(index)], 0.65);
+        let full = crate::color::ansi256(PALETTE[usize::from(index)]);
+        let dimmed = crate::color::ansi256(scaled);
+        assert_ne!(full, dimmed);
+        assert!(frame.contains(&format!("5;{dimmed}")));
+        assert!(!frame.contains(&format!("5;{full}")));
+    }
+
+    #[test]
+    fn wing_period_tracks_layer_speed() {
+        assert_eq!(Layer::Mid.wing_period(), Duration::from_millis(220));
+        assert_eq!(Layer::Far.wing_period(), Duration::from_millis(360));
+        assert!(Layer::Near.wing_period() < Layer::Mid.wing_period());
+        assert!(Layer::Near.wing_period() >= Duration::from_millis(140));
+    }
+
+    #[test]
+    fn a_tiny_screen_does_not_panic() {
+        let mut world = World::new(settings(2, 6), 0, 0);
+        world.step(0.016);
+        world.step(f32::NAN);
+        let mut fb = Framebuffer::new(1, 1);
+        world.draw(&mut fb, Duration::from_millis(10));
+    }
+
+    /// Writes a few frames of the flying scene as PPM. Not part of CI.
+    ///
+    /// `cargo test --bin flying-toasters -- --ignored preview_frames`
+    #[test]
+    #[ignore]
+    fn preview_frames() {
+        let dir = std::path::Path::new("/opt/cursor/artifacts");
+        std::fs::create_dir_all(dir).expect("artifacts dir");
+        let mut world = World::new(settings(7, 6), 240, 160);
+        let mut fb = Framebuffer::new(240, 80);
+        for (index, steps) in [(0, 80), (1, 40), (2, 40), (3, 40), (4, 40)] {
+            for _ in 0..steps {
+                world.step(0.05);
+            }
+            fb.clear();
+            world.draw(&mut fb, Duration::from_millis(index * 180));
+            let width = 240usize;
+            let height = 160usize;
+            let mut bytes = Vec::with_capacity(width * height * 3);
+            for y in 0..height {
+                for x in 0..width {
+                    let color = fb.pixel(x as u16, y as u16);
+                    bytes.extend_from_slice(&[color.r, color.g, color.b]);
+                }
+            }
+            let path = dir.join(format!("flying-frame-{index}.ppm"));
+            let mut file = std::fs::File::create(&path).expect("ppm");
+            use std::io::Write;
+            write!(file, "P6\n{width} {height}\n255\n").expect("header");
+            file.write_all(&bytes).expect("pixels");
+        }
+    }
+
+    fn first_opaque(sprite: &crate::sprite::Sprite) -> (u16, u16, u8) {
+        let stride = sprite.width as usize;
+        for (index, pixel) in sprite.pixels.iter().copied().enumerate() {
+            if pixel != 0 {
+                return ((index % stride) as u16, (index / stride) as u16, pixel);
+            }
+        }
+        panic!("sprite has no opaque pixel");
+    }
+}
