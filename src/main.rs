@@ -135,14 +135,18 @@ mod tests {
     #[test]
     fn demo_colors_match_the_mode() {
         let truecolor = rendered(ColorMode::Truecolor, Duration::ZERO);
-        assert!(truecolor.contains("2;140;148;162"), "chrome");
-        assert!(truecolor.contains("2;196;122;50"), "toast body");
-        assert!(truecolor.contains("2;244;241;234"), "wing");
+        assert!(truecolor.contains("2;150;156;158"), "chrome");
+        assert!(truecolor.contains("2;255;140;40"), "slot");
+        assert!(truecolor.contains("2;92;86;48"), "olive side");
+        assert!(truecolor.contains("2;206;138;58"), "toast");
+        assert!(truecolor.contains("2;250;248;242"), "wing");
 
         let indexed = rendered(ColorMode::Ansi256, Duration::ZERO);
-        assert!(indexed.contains("5;103"), "chrome ansi");
-        assert!(indexed.contains("5;136"), "toast body ansi");
-        assert!(indexed.contains("5;188"), "wing ansi");
+        assert!(indexed.contains("5;246"), "chrome ansi");
+        assert!(indexed.contains("5;208"), "slot ansi");
+        assert!(indexed.contains("5;58"), "olive ansi");
+        assert!(indexed.contains("5;173"), "toast ansi");
+        assert!(indexed.contains("5;255"), "wing ansi");
         assert!(!indexed.contains("38;2;"), "{indexed}");
     }
 }
