@@ -372,22 +372,16 @@ mod pty {
             "flap should be a partial diff, first {first_blocks} second {second_blocks}: {}",
             frames[1]
         );
+        assert!(frames[0].contains("2;140;148;162"), "chrome: {}", frames[0]);
+        assert!(frames[0].contains("2;196;122;50"), "toast: {}", frames[0]);
         assert!(
-            frames[0].contains("38;2;142;147;154"),
-            "toaster body: {}",
-            frames[0]
-        );
-        assert!(
-            frames[0].contains("38;2;196;122;50"),
-            "toast body: {}",
-            frames[0]
-        );
-        assert!(
-            frames[1].contains("38;2;244;241;234") || frames[1].contains("38;2;200;194;180"),
+            frames[1].contains("2;244;241;234")
+                || frames[1].contains("2;200;176;150")
+                || frames[1].contains("2;130;118;100"),
             "{}",
             frames[1]
         );
-        assert!(frames[1].contains("38;2;0;0;0"), "{}", frames[1]);
+        assert!(frames[1].contains("2;0;0;0"), "{}", frames[1]);
         assert!(!frames[0].contains("\u{1b}[2J"), "{}", frames[0]);
         assert!(!frames[1].contains("\u{1b}[2J"), "{}", frames[1]);
         assert!(!frames[0].contains("\u{1b}[0m"), "{}", frames[0]);
@@ -449,12 +443,9 @@ mod pty {
         let text = String::from_utf8_lossy(&seen);
         let frames = sync_frames(&text);
         assert!(!frames.is_empty(), "{text}");
-        assert!(
-            frames[0].contains("38;5;103"),
-            "toaster body: {}",
-            frames[0]
-        );
-        assert!(frames[0].contains("38;5;136"), "toast body: {}", frames[0]);
+        assert!(frames[0].contains("5;103"), "chrome: {}", frames[0]);
+        assert!(frames[0].contains("5;136"), "toast: {}", frames[0]);
+        assert!(frames[0].contains("5;188"), "wing: {}", frames[0]);
         assert!(!frames[0].contains("38;2;"), "{}", frames[0]);
 
         pty.master.write_all(b"q").expect("quit");

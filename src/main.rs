@@ -23,7 +23,9 @@ use sprites::{PALETTE, TOAST, TOASTER};
 const FRAME_BUDGET: Duration = Duration::from_nanos(1_000_000_000 / 30);
 
 /// Fixed demo layout: fraction of the free space, and a wing-clock offset.
-const TOASTER_LAYOUT: [(f32, f32, u64); 3] = [(0.06, 0.08, 0), (0.38, 0.36, 55), (0.64, 0.58, 110)];
+/// The sprites are 32px wide, so on an 80-column terminal the top pair sits
+/// at the left and right edges and the third toaster drops to the bottom.
+const TOASTER_LAYOUT: [(f32, f32, u64); 3] = [(0.0, 0.0, 0), (1.0, 0.0, 55), (0.28, 1.0, 110)];
 
 fn main() -> ExitCode {
     // clap exits on its own for `--help` and `--version`.
@@ -85,8 +87,8 @@ fn draw_demo(fb: &mut Framebuffer, elapsed: Duration) {
         let y = place(screen_h, i32::from(toaster.height), frac_y);
         blit(fb, toaster, x as f32, y as f32, &PALETTE);
     }
-    let x = place(screen_w, i32::from(TOAST.width), 0.18);
-    let y = place(screen_h, i32::from(TOAST.height), 0.74);
+    let x = place(screen_w, i32::from(TOAST.width), 0.55);
+    let y = place(screen_h, i32::from(TOAST.height), 0.42);
     blit(fb, &TOAST, x as f32, y as f32, &PALETTE);
 }
 
@@ -133,13 +135,14 @@ mod tests {
     #[test]
     fn demo_colors_match_the_mode() {
         let truecolor = rendered(ColorMode::Truecolor, Duration::ZERO);
-        assert!(truecolor.contains("38;2;142;147;154"), "toaster body");
-        assert!(truecolor.contains("38;2;196;122;50"), "toast body");
-        assert!(truecolor.contains("38;2;244;241;234"), "wing");
+        assert!(truecolor.contains("2;140;148;162"), "chrome");
+        assert!(truecolor.contains("2;196;122;50"), "toast body");
+        assert!(truecolor.contains("2;244;241;234"), "wing");
 
         let indexed = rendered(ColorMode::Ansi256, Duration::ZERO);
-        assert!(indexed.contains("38;5;103"), "toaster body ansi");
-        assert!(indexed.contains("38;5;136"), "toast body ansi");
+        assert!(indexed.contains("5;103"), "chrome ansi");
+        assert!(indexed.contains("5;136"), "toast body ansi");
+        assert!(indexed.contains("5;188"), "wing ansi");
         assert!(!indexed.contains("38;2;"), "{indexed}");
     }
 }

@@ -2,7 +2,7 @@
 
 A small terminal screensaver in the spirit of Flying Toasters. The sprites are original pixel art, drawn with Unicode half-block characters so each cell shows two pixels (foreground = top, background = bottom).
 
-The binary takes over a terminal and draws original pixel-art toasters and a plain slice of toast with Unicode half-blocks (`▀`). Wings flap on a 220 ms clock. Any key or Ctrl-C restores the terminal. Density, speed, and the other tuning flags are still ahead.
+The binary takes over a terminal and draws original pixel-art toasters (32 by 24, with feathered wings) and a plain slice of toast (16 by 12) with Unicode half-blocks (`▀`). Wings flap on a 220 ms clock. Any key or Ctrl-C restores the terminal. Density, speed, and the other tuning flags are still ahead.
 
 ```
 cargo run
