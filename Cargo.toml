@@ -14,6 +14,8 @@ clap = { version = "~4.5.61", features = ["derive"] }
 # clap 4.5 accepts clap_lex ^1.0, and 1.1 raises the MSRV to 1.85.
 clap_lex = "=1.0.1"
 crossterm = "0.28"
+# 0.8 keeps the 1.74 MSRV. StdRng is the seeded world RNG.
+rand = "=0.8.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

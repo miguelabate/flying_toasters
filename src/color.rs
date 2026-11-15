@@ -67,6 +67,28 @@ fn quantize(channel: u16) -> u8 {
     (channel * 5 / 255) as u8
 }
 
+/// Scale a channel by `brightness`. `1.0` stays exact. Other factors use
+/// thousandths so `0.65` does not drift with binary floating point.
+pub fn scale_channel(channel: u8, brightness: f32) -> u8 {
+    if brightness >= 1.0 {
+        return channel;
+    }
+    if brightness <= 0.0 {
+        return 0;
+    }
+    let milli = (brightness * 1000.0).round().clamp(0.0, 1000.0) as u32;
+    let value = (u32::from(channel) * milli + 500) / 1000;
+    value.min(255) as u8
+}
+
+pub fn scale_rgb(color: Rgb, brightness: f32) -> Rgb {
+    Rgb::new(
+        scale_channel(color.r, brightness),
+        scale_channel(color.g, brightness),
+        scale_channel(color.b, brightness),
+    )
+}
+
 /// Append the numeric SGR parameters for one plane (`38` or `48`), without the CSI or `m`.
 pub fn write_sgr_params(out: &mut String, foreground: bool, color: Rgb, mode: ColorMode) {
     use std::fmt::Write;
@@ -85,6 +107,15 @@ pub fn write_sgr_params(out: &mut String, foreground: bool, color: Rgb, mode: Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn far_layer_brightness_dims_a_color() {
+        let full = Rgb::new(150, 156, 158);
+        let dim = scale_rgb(full, 0.65);
+        assert_eq!(dim, Rgb::new(98, 101, 103));
+        assert_eq!(scale_rgb(full, 1.0), full);
+        assert_ne!(ansi256(full), ansi256(dim));
+    }
 
     #[test]
     fn ansi256_locked_vectors() {

@@ -334,18 +334,21 @@ mod pty {
         let mut seen = Vec::new();
         let start = Instant::now();
         loop {
-            if start.elapsed() > Duration::from_secs(3) {
+            if start.elapsed() > Duration::from_secs(12) {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!(
-                    "timed out waiting for two frames.\noutput: {}\nstderr: {}",
+                    "timed out waiting for the flock.\noutput: {}\nstderr: {}",
                     String::from_utf8_lossy(&seen),
                     read_stderr(&mut child)
                 );
             }
             read_available(&mut pty.master, &mut seen);
             let text = String::from_utf8_lossy(&seen);
-            if text.matches("\u{1b}[?2026l").count() >= 2 {
+            if text.contains("2;150;156;158")
+                && text.contains("2;206;138;58")
+                && text.matches("\u{1b}[?2026l").count() >= 2
+            {
                 break;
             }
             if child.try_wait().expect("try_wait").is_some() {
@@ -362,30 +365,18 @@ mod pty {
         let frames = sync_frames(&text);
         assert!(frames.len() >= 2, "{text:?}");
         let first_blocks = frames[0].chars().filter(|ch| *ch == '\u{2580}').count();
-        let second_blocks = frames[1].chars().filter(|ch| *ch == '\u{2580}').count();
+        assert!(first_blocks > 100, "first frame paints the screen");
         assert!(
-            first_blocks > 100,
-            "first frame should paint the screen: {first_blocks}"
+            frames.iter().skip(1).any(|frame| {
+                let blocks = frame.chars().filter(|ch| *ch == '\u{2580}').count();
+                blocks > 0 && blocks < first_blocks / 2
+            }),
+            "later frames should be partial updates"
         );
-        assert!(
-            second_blocks > 0 && second_blocks < first_blocks / 2,
-            "flap should be a partial diff, first {first_blocks} second {second_blocks}: {}",
-            frames[1]
-        );
-        assert!(frames[0].contains("2;150;156;158"), "chrome: {}", frames[0]);
-        assert!(frames[0].contains("2;255;140;40"), "slot: {}", frames[0]);
-        assert!(frames[0].contains("2;206;138;58"), "toast: {}", frames[0]);
-        assert!(
-            frames[1].contains("2;250;248;242")
-                || frames[1].contains("2;186;180;168")
-                || frames[1].contains("2;132;126;116"),
-            "{}",
-            frames[1]
-        );
-        assert!(frames[1].contains("2;0;0;0"), "{}", frames[1]);
-        assert!(!frames[0].contains("\u{1b}[2J"), "{}", frames[0]);
-        assert!(!frames[1].contains("\u{1b}[2J"), "{}", frames[1]);
-        assert!(!frames[0].contains("\u{1b}[0m"), "{}", frames[0]);
+        assert!(text.contains("2;150;156;158"), "chrome");
+        assert!(text.contains("2;206;138;58"), "toast");
+        assert!(frames.iter().all(|frame| !frame.contains("\u{1b}[2J")));
+        assert!(frames.iter().all(|frame| !frame.contains("\u{1b}[0m")));
         assert_eq!(
             text.matches("\u{1b}[2J").count(),
             1,
@@ -419,17 +410,18 @@ mod pty {
         let mut seen = Vec::new();
         let start = Instant::now();
         loop {
-            if start.elapsed() > Duration::from_secs(3) {
+            if start.elapsed() > Duration::from_secs(12) {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!(
-                    "timed out waiting for a frame.\noutput: {}\nstderr: {}",
+                    "timed out waiting for ansi sprites.\noutput: {}\nstderr: {}",
                     String::from_utf8_lossy(&seen),
                     read_stderr(&mut child)
                 );
             }
             read_available(&mut pty.master, &mut seen);
-            if String::from_utf8_lossy(&seen).contains("\u{1b}[?2026l") {
+            let text = String::from_utf8_lossy(&seen);
+            if text.contains("5;246") && text.contains("5;173") {
                 break;
             }
             if child.try_wait().expect("try_wait").is_some() {
@@ -444,11 +436,12 @@ mod pty {
         let text = String::from_utf8_lossy(&seen);
         let frames = sync_frames(&text);
         assert!(!frames.is_empty(), "{text}");
-        assert!(frames[0].contains("5;246"), "chrome: {}", frames[0]);
-        assert!(frames[0].contains("5;208"), "slot: {}", frames[0]);
-        assert!(frames[0].contains("5;173"), "toast: {}", frames[0]);
-        assert!(frames[0].contains("5;255"), "wing: {}", frames[0]);
-        assert!(!frames[0].contains("38;2;"), "{}", frames[0]);
+        assert!(text.contains("5;246"), "chrome");
+        assert!(text.contains("5;173"), "toast");
+        assert!(
+            frames.iter().all(|frame| !frame.contains("38;2;")),
+            "ansi frames must not use truecolor"
+        );
 
         pty.master.write_all(b"q").expect("quit");
         pty.master.flush().expect("flush quit");

@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::color::Rgb;
+use crate::color::{self, Rgb};
 use crate::framebuffer::Framebuffer;
 
 /// Row-major indexed art. `pixels.len()` is `width * height`.
@@ -39,6 +39,18 @@ pub fn trunc_toward_zero(value: f32) -> i32 {
 /// Draw `sprite` at a subpixel origin. Transparent pixels and clipped pixels
 /// leave the framebuffer unchanged.
 pub fn blit(fb: &mut Framebuffer, sprite: &Sprite, x: f32, y: f32, palette: &[Rgb]) {
+    blit_with_brightness(fb, sprite, x, y, palette, 1.0);
+}
+
+/// Like [`blit`], multiplying every opaque color by `brightness` after the palette lookup.
+pub fn blit_with_brightness(
+    fb: &mut Framebuffer,
+    sprite: &Sprite,
+    x: f32,
+    y: f32,
+    palette: &[Rgb],
+    brightness: f32,
+) {
     debug_assert_eq!(
         sprite.pixels.len(),
         sprite.width as usize * sprite.height as usize
@@ -70,7 +82,7 @@ pub fn blit(fb: &mut Framebuffer, sprite: &Sprite, x: f32, y: f32, palette: &[Rg
                 .get(usize::from(index))
                 .copied()
                 .unwrap_or(Rgb::BLACK);
-            fb.set_pixel(px as u16, py as u16, color);
+            fb.set_pixel(px as u16, py as u16, color::scale_rgb(color, brightness));
         }
     }
 }
