@@ -2,15 +2,31 @@
 
 A small terminal screensaver in the spirit of Flying Toasters. The sprites are original pixel art, drawn with Unicode half-block characters so each cell shows two pixels (foreground = top, background = bottom).
 
-The binary takes over a terminal and draws original pixel-art toasters and plain toast flying toward the lower left. Far sprites are slower and dimmer; nothing is scaled. Wings flap on a wall clock. Half-blocks (`▀`) put two pixels in each cell. Any key or Ctrl-C restores the terminal. Count, speed, and the other tuning flags are still ahead.
+The binary takes over a terminal and draws original pixel-art toasters and plain toast flying toward the lower left. Far sprites are slower and dimmer; nothing is scaled. Wings flap on a wall clock. Any key or Ctrl-C restores the terminal.
+
+## Usage
 
 ```
 cargo run
-cargo run -- --color truecolor
-cargo run -- --color ansi256
+cargo run -- --toasters 10 --speed 2.0 --fps 60 --toast-ratio 0.5
+cargo run -- --color truecolor --seed 42
 ```
 
-`--color auto` (the default) uses truecolor when `COLORTERM` contains `truecolor` or `24bit`, and 256 colors otherwise.
+Any key (including Esc) or Ctrl-C quits and restores the terminal.
+
+| Flag | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `-n, --toasters <N>` | 6 | 1..=64 | Total flying objects (toasters + toast) |
+| `-s, --speed <FLOAT>` | 1.0 | 0.1..=10.0 | Multiplies every layer's velocity |
+| `-f, --fps <N>` | 30 | 1..=60 | Target frame rate; does not change travel speed |
+| `-t, --toast-ratio <FLOAT>` | 0.33 | 0.0..=1.0 | Fraction of objects that are toast (`round(n * ratio)`) |
+| `-c, --color <MODE>` | auto | `auto`, `truecolor`, `ansi256` | Color encoding |
+| `--seed <U64>` | entropy | any `u64` | Reproduces the same flock |
+| `-h, --help` / `-V, --version` | — | — | clap defaults |
+
+Out-of-range values are a clap error (exit code 2). `NO_COLOR` is ignored because the output is an image, not text.
+
+`--color auto` falls back to 256 colors unless `COLORTERM` contains `truecolor` or `24bit`. `--color truecolor` forces truecolor; `--color ansi256` forces the fallback.
 
 - [SPEC.md](SPEC.md) — product and technical spec
 - [MILESTONES.md](MILESTONES.md) — ordered, shippable milestones

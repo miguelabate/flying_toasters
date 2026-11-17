@@ -13,16 +13,13 @@ mod world;
 
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use framebuffer::Framebuffer;
 use world::World;
 
-/// Fixed until `--fps` arrives in milestone 5.
-const FRAME_BUDGET: Duration = Duration::from_nanos(1_000_000_000 / 30);
-
 fn main() -> ExitCode {
-    // clap exits on its own for `--help` and `--version`.
+    // clap exits on its own for `--help`, `--version`, and invalid values.
     let config = cli::Config::from_args();
 
     if let Err(err) = run(&config) {
@@ -47,8 +44,9 @@ fn run(config: &cli::Config) -> io::Result<()> {
     }
 
     let mode = config.color_mode();
+    let frame_budget = config.frame_budget();
     let mut fb = Framebuffer::new(cols, rows);
-    let mut world = World::with_entropy(cols, rows.saturating_mul(2));
+    let mut world = World::from_config(config, cols, rows.saturating_mul(2));
     let started_at = Instant::now();
     let mut previous = started_at;
     loop {
@@ -63,7 +61,7 @@ fn run(config: &cli::Config) -> io::Result<()> {
             out.write_all(frame.as_bytes())?;
             out.flush()?;
         }
-        let remaining = FRAME_BUDGET.saturating_sub(now.elapsed());
+        let remaining = frame_budget.saturating_sub(now.elapsed());
         if terminal::poll_quit(remaining)? {
             break;
         }
@@ -73,19 +71,17 @@ fn run(config: &cli::Config) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use clap::Parser;
+
     use super::*;
     use crate::color::ColorMode;
-    use crate::world::Settings;
 
     fn flown() -> World {
-        let mut world = World::new(
-            Settings {
-                seed: 11,
-                ..Settings::default()
-            },
-            200,
-            120,
-        );
+        let config = cli::Config::try_parse_from(["flying-toasters", "--seed", "11"])
+            .expect("test config parses");
+        let mut world = World::from_config(&config, 200, 120);
         for _ in 0..300 {
             world.step(0.05);
         }
