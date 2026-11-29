@@ -2,7 +2,9 @@
 //!
 //! A cell covers two stacked pixels. The top pixel is the foreground of `▀`
 //! and the bottom pixel is the background. Only cells that changed since the
-//! previous frame are written. The output `String` is reused.
+//! previous frame are written. Pixel buffers, both cell buffers, and the
+//! output `String` are reused. [`Framebuffer::resize`] is what reallocates,
+//! and it invalidates the previous frame so the next present is a full paint.
 
 use std::fmt::Write;
 
@@ -25,6 +27,11 @@ impl Cell {
     };
 }
 
+/// Bytes reserved per cell so a full truecolor repaint does not allocate.
+///
+/// Worst case is a CUP (≤14), a truecolor SGR (≤36), and one `▀` (3).
+const BYTES_PER_CELL: usize = 64;
+
 /// Pixel buffer plus the two cell buffers the diff swaps.
 pub struct Framebuffer {
     cols: u16,
@@ -39,10 +46,9 @@ pub struct Framebuffer {
 
 impl Framebuffer {
     pub fn new(cols: u16, rows: u16) -> Self {
-        let cells = cols as usize * rows as usize;
+        let cells = usize::from(cols) * usize::from(rows);
         let mut output = String::new();
-        // Enough for a full first frame of SGR plus one half-block per cell.
-        output.reserve(64 + cells.saturating_mul(32));
+        reserve_output(&mut output, cells);
         Self {
             cols,
             rows,
@@ -53,12 +59,43 @@ impl Framebuffer {
         }
     }
 
+    /// Rebuild the buffers for a new terminal size and full-paint the next frame.
+    ///
+    /// Same-size calls still invalidate, so a resize event cannot leave a
+    /// partial diff against a cleared terminal. Does not panic on `0`.
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        if self.cols == cols && self.rows == rows {
+            self.front.fill(Cell::UNSET);
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        let cells = usize::from(cols) * usize::from(rows);
+        self.pixels.clear();
+        self.pixels.resize(cells.saturating_mul(2), Rgb::BLACK);
+        self.front.clear();
+        self.front.resize(cells, Cell::UNSET);
+        self.back.clear();
+        self.back.resize(cells, Cell::UNSET);
+        self.output.clear();
+        reserve_output(&mut self.output, cells);
+    }
+
     pub fn cols(&self) -> u16 {
         self.cols
     }
 
+    pub fn rows(&self) -> u16 {
+        self.rows
+    }
+
     pub fn pixel_rows(&self) -> u16 {
         self.rows.saturating_mul(2)
+    }
+
+    /// Reused scratch buffer for a caller that writes outside `present`.
+    pub fn output_buf(&mut self) -> &mut String {
+        &mut self.output
     }
 
     /// Fill the pixel buffer with explicit black. Does not allocate.
@@ -89,7 +126,8 @@ impl Framebuffer {
     /// Encode, diff into the reused string, and swap the cell buffers.
     ///
     /// An unchanged frame returns an empty string: no synchronized-update
-    /// markers and no `CSI 2 J`.
+    /// markers and no `CSI 2 J`. Does not allocate; [`Self::resize`] is what
+    /// grows the buffers.
     pub fn present(&mut self, mode: ColorMode) -> &str {
         self.encode();
         self.output.clear();
@@ -119,6 +157,10 @@ impl Framebuffer {
             }
         }
     }
+}
+
+fn reserve_output(output: &mut String, cells: usize) {
+    output.reserve(16 + cells.saturating_mul(BYTES_PER_CELL));
 }
 
 fn diff_write(out: &mut String, next: &[Cell], prev: &[Cell], cols: usize, mode: ColorMode) {
@@ -285,6 +327,41 @@ mod tests {
         assert!(frame.contains("\u{1b}[1;1H"), "{frame:?}");
         assert!(frame.contains("\u{1b}[2;1H"), "{frame:?}");
         assert!(!frame.contains("\u{1b}[1;2H"), "{frame:?}");
+    }
+
+    #[test]
+    fn resize_full_paints_the_next_frame_without_a_clear() {
+        let mut fb = Framebuffer::new(3, 1);
+        assert_eq!(half_blocks(&present(&mut fb, ColorMode::Truecolor)), 3);
+        assert!(present(&mut fb, ColorMode::Truecolor).is_empty());
+
+        fb.resize(3, 1);
+        let same = present(&mut fb, ColorMode::Truecolor);
+        assert_eq!(
+            half_blocks(&same),
+            3,
+            "same-size resize still full-paints: {same:?}"
+        );
+        assert!(!same.contains("\u{1b}[2J"), "{same:?}");
+
+        fb.set_pixel(0, 0, Rgb::new(9, 8, 7));
+        fb.resize(4, 2);
+        assert_eq!(fb.cols(), 4);
+        assert_eq!(fb.rows(), 2);
+        assert_eq!(fb.pixel_rows(), 4);
+        let grown = present(&mut fb, ColorMode::Truecolor);
+        assert_eq!(half_blocks(&grown), 8, "{grown:?}");
+        assert!(grown.starts_with("\u{1b}[?2026h"), "{grown:?}");
+        assert!(!grown.contains("\u{1b}[2J"), "{grown:?}");
+        assert!(
+            !grown.contains("38;2;9;8;7"),
+            "resize drops the old pixel buffer: {grown:?}"
+        );
+
+        fb.resize(0, 0);
+        assert!(present(&mut fb, ColorMode::Truecolor).is_empty());
+        fb.resize(1, 1);
+        assert_eq!(half_blocks(&present(&mut fb, ColorMode::Truecolor)), 1);
     }
 
     #[test]
