@@ -1,14 +1,14 @@
 //! Flock motion, spawning, and depth.
 //!
 //! Sprites fly from the top-right toward the bottom-left. Far ones are slower
-//! and dimmer. Nothing is scaled. A fixed seed reproduces the same paths;
-//! milestone 5 will expose that seed on the command line.
+//! and dimmer. Nothing is scaled. A fixed seed reproduces the same paths.
 
 use std::time::Duration;
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
+use crate::cli::Config;
 use crate::framebuffer::Framebuffer;
 use crate::sprite::{blit, blit_with_brightness, wing_frame, WING_PERIOD};
 use crate::sprites::{PALETTE, TOAST, TOASTER};
@@ -24,29 +24,13 @@ const SPAWN_MARGIN: f32 = 2.0;
 const SEPARATION: f32 = 4.0;
 const SPAWN_TRIES: usize = 8;
 
-pub const DEFAULT_COUNT: usize = 6;
-pub const DEFAULT_SPEED: f32 = 1.0;
-pub const DEFAULT_TOAST_RATIO: f32 = 0.33;
-
-/// Knobs milestone 5 will hang flags on. `seed` is the only one the app
-/// varies today (entropy); the rest stay at the spec defaults.
+/// World knobs assembled from the CLI config. Defaults live in [`Config`].
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub seed: u64,
     pub count: usize,
     pub speed: f32,
     pub toast_ratio: f32,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            seed: 1,
-            count: DEFAULT_COUNT,
-            speed: DEFAULT_SPEED,
-            toast_ratio: DEFAULT_TOAST_RATIO,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,12 +132,14 @@ impl World {
         world
     }
 
-    /// Live sessions. Tests pass [`Settings::seed`] through [`World::new`].
-    pub fn with_entropy(pixel_width: u16, pixel_height: u16) -> Self {
+    /// Build the flock from parsed command-line configuration.
+    pub fn from_config(config: &Config, pixel_width: u16, pixel_height: u16) -> Self {
         Self::new(
             Settings {
-                seed: rand::random(),
-                ..Settings::default()
+                seed: config.resolved_seed(),
+                count: config.toasters(),
+                speed: config.speed(),
+                toast_ratio: config.toast_ratio(),
             },
             pixel_width,
             pixel_height,
@@ -319,13 +305,31 @@ mod tests {
     use crate::color::{scale_rgb, ColorMode};
     use crate::framebuffer::Framebuffer;
     use crate::sprites::PALETTE;
+    use clap::Parser;
 
-    fn settings(seed: u64, count: usize) -> Settings {
-        Settings {
-            seed,
-            count,
-            ..Settings::default()
-        }
+    fn config(args: &[&str]) -> Config {
+        let mut argv = vec!["flying-toasters"];
+        argv.extend_from_slice(args);
+        Config::try_parse_from(argv).expect("test args should parse")
+    }
+
+    fn world(seed: u64, count: usize, width: u16, height: u16) -> World {
+        let seed = seed.to_string();
+        let count = count.to_string();
+        World::from_config(
+            &config(&["--seed", &seed, "--toasters", &count]),
+            width,
+            height,
+        )
+    }
+
+    fn kind_counts(world: &World) -> (usize, usize) {
+        let toast = world
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == Kind::Toast)
+            .count();
+        (toast, world.entities.len() - toast)
     }
 
     fn mid_at(x: f32, y: f32) -> Entity {
@@ -340,7 +344,7 @@ mod tests {
 
     #[test]
     fn step_moves_by_velocity_times_dt_and_clamps() {
-        let mut world = World::new(settings(1, 1), 800, 600);
+        let mut world = world(1, 1, 800, 600);
         world.entities[0] = mid_at(100.0, 50.0);
         world.step(0.01);
         assert!((world.entities[0].x - 99.9).abs() < 1e-3);
@@ -358,7 +362,7 @@ mod tests {
     #[test]
     fn leaving_respawns_off_the_top_or_right() {
         for (x, y) in [(-1_000.0, 10.0), (20.0, 10_000.0)] {
-            let mut world = World::new(settings(5, 1), 400, 300);
+            let mut world = world(5, 1, 400, 300);
             world.entities[0].x = x;
             world.entities[0].y = y;
             world.step(0.0);
@@ -378,8 +382,8 @@ mod tests {
 
     #[test]
     fn same_seed_matches_and_a_sparse_flock_is_separated() {
-        let mut first = World::new(settings(42, 6), 2400, 1800);
-        let mut second = World::new(settings(42, 6), 2400, 1800);
+        let mut first = world(42, 6, 2400, 1800);
+        let mut second = world(42, 6, 2400, 1800);
         assert_eq!(toast_count(6, 0.33), 2);
         assert_eq!(
             first
@@ -410,8 +414,70 @@ mod tests {
     }
 
     #[test]
+    fn config_seed_reproduces_the_flock() {
+        let config = config(&["--seed", "42"]);
+        let mut first = World::from_config(&config, 2400, 1800);
+        let mut second = World::from_config(&config, 2400, 1800);
+        for _ in 0..30 {
+            first.step(0.016);
+            second.step(0.016);
+        }
+        for (a, b) in first.entities.iter().zip(&second.entities) {
+            assert_eq!(a.x.to_bits(), b.x.to_bits());
+            assert_eq!(a.y.to_bits(), b.y.to_bits());
+            assert_eq!(a.layer, b.layer);
+            assert_eq!(a.kind, b.kind);
+        }
+    }
+
+    #[test]
+    fn toast_ratio_splits_the_default_flock() {
+        assert_eq!(
+            kind_counts(&World::from_config(&config(&[]), 800, 600)),
+            (2, 4)
+        );
+        assert_eq!(
+            kind_counts(&World::from_config(
+                &config(&["--toast-ratio", "0"]),
+                800,
+                600
+            )),
+            (0, 6)
+        );
+        assert_eq!(
+            kind_counts(&World::from_config(
+                &config(&["--toast-ratio", "1"]),
+                800,
+                600
+            )),
+            (6, 0)
+        );
+    }
+
+    #[test]
+    fn fps_changes_the_frame_budget_not_travel_speed() {
+        let slow = config(&["--seed", "7", "--fps", "30"]);
+        let fast = config(&["--seed", "7", "--fps", "60"]);
+        assert_ne!(slow.frame_budget(), fast.frame_budget());
+
+        let mut slow_world = World::from_config(&slow, 800, 600);
+        let mut fast_world = World::from_config(&fast, 800, 600);
+        // One second of simulated time, sampled at each frame rate.
+        for _ in 0..30 {
+            slow_world.step(1.0 / 30.0);
+        }
+        for _ in 0..60 {
+            fast_world.step(1.0 / 60.0);
+        }
+        for (a, b) in slow_world.entities.iter().zip(&fast_world.entities) {
+            assert!((a.x - b.x).abs() < 0.05, "x: {} vs {}", a.x, b.x);
+            assert!((a.y - b.y).abs() < 0.05, "y: {} vs {}", a.y, b.y);
+        }
+    }
+
+    #[test]
     fn overlap_rejects_a_candidate_then_allows_flight() {
-        let mut world = World::new(settings(1, 1), 400, 300);
+        let mut world = world(1, 1, 400, 300);
         world.entities[0] = mid_at(100.0, 40.0);
         let blocked = mid_at(100.0, 40.0);
         assert!(expanded_overlap(&world.entities[0], &blocked));
@@ -430,7 +496,8 @@ mod tests {
 
     #[test]
     fn draw_order_is_far_then_near_and_far_is_dimmer() {
-        let mut world = World::new(settings(1, 0), 200, 80);
+        let mut world = world(1, 1, 200, 80);
+        world.entities.clear();
         world.entities.push(Entity {
             kind: Kind::Toaster,
             layer: Layer::Far,
@@ -479,7 +546,7 @@ mod tests {
 
     #[test]
     fn a_tiny_screen_does_not_panic() {
-        let mut world = World::new(settings(2, 6), 0, 0);
+        let mut world = world(2, 6, 0, 0);
         world.step(0.016);
         world.step(f32::NAN);
         let mut fb = Framebuffer::new(1, 1);
@@ -494,7 +561,7 @@ mod tests {
     fn preview_frames() {
         let dir = std::path::Path::new("/opt/cursor/artifacts");
         std::fs::create_dir_all(dir).expect("artifacts dir");
-        let mut world = World::new(settings(7, 6), 240, 160);
+        let mut world = world(7, 6, 240, 160);
         let mut fb = Framebuffer::new(240, 80);
         for (index, steps) in [(0, 80), (1, 40), (2, 40), (3, 40), (4, 40)] {
             for _ in 0..steps {
