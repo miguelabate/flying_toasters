@@ -1,6 +1,6 @@
 # Flying Toasters — spec
 
-A Rust terminal screensaver: original pixel-art toasters with flapping wings, plus pieces of toast, flying diagonally on a black screen. Rendering uses the Unicode half-block trick (two pixels per cell).
+A Rust terminal screensaver: original pixel-art toasters with flapping wings, plus pieces of toast, flying diagonally on a black screen. Rendering uses Unicode braille dots (U+2800–U+28FF): each cell is a 2×4 subpixel grid, one foreground color per cell.
 
 Inspired by the classic screensaver of that name. All sprites are original. This project is not affiliated with Berkeley Systems or the After Dark trademark, and it must not ship those assets.
 
@@ -53,7 +53,7 @@ If either dimension is below 40 columns or 12 rows, pause the simulation and dra
 
 Black background is `#000000`, written explicitly on every painted cell.
 
-Motion is diagonal from top-right to bottom-left: negative x, positive y (y grows downward). At `--speed 1.0` the mid layer moves at `vx = -10` px/s, `vy = +4` px/s. A toaster crosses an 80-pixel-wide screen in about eight seconds.
+Motion is diagonal from top-right to bottom-left: negative x, positive y (y grows downward). At `--speed 1.0` the mid layer moves at `vx = -20` px/s, `vy = +8` px/s. A toaster crosses a typical 80-column terminal (160 pixels wide) in about eight seconds.
 
 Depth is three layers, chosen at spawn:
 
@@ -70,9 +70,9 @@ Respawn when the sprite is fully past the left edge (`x + width < 0`) or fully p
 - right edge: `x = pixel_width + margin`, `y` random in the top 70% of the screen, or
 - top edge: `y = -height - margin`, `x` random in the right 70%.
 
-Pick the edge at random. `margin` is 2 pixels.
+Pick the edge at random. `margin` is 4 pixels.
 
-Overlap: on spawn, reject a candidate whose axis-aligned box, expanded by 4 pixels, intersects an existing entity. Retry up to 8 times, then spawn anyway so a crowded screen cannot stall. Do not steer during flight. Later overlap is allowed and reads as depth because of draw order. Hard separation in flight would bend the straight diagonals that sell the effect.
+Overlap: on spawn, reject a candidate whose axis-aligned box, expanded by 8 pixels, intersects an existing entity. Retry up to 8 times, then spawn anyway so a crowded screen cannot stall. Do not steer during flight. Later overlap is allowed and reads as depth because of draw order. Hard separation in flight would bend the straight diagonals that sell the effect.
 
 ### Sprites
 
@@ -89,19 +89,18 @@ struct Sprite {
 }
 ```
 
-Toaster, side view, facing left (the direction of travel):
+Toaster, 3/4 view, facing the direction of travel (lower-left). Wings trail to the right:
 
-- About 18×12 pixels. Hard cap 20×14 so several fit in 24 rows (48 pixels) with room to pass.
-- Body: chunky rounded rectangle, 1 px dark outline, lighter top highlight, darker bottom edge, a one-pixel slot line, a small side lever.
-- Wings: three frames (up, level, down), ping-pong `0-1-2-1`. The wing must change the silhouette, not just a pixel or two, or flapping disappears at 1×.
+- Authored for the braille grid. On an 80×24 terminal the framebuffer is 160×96. The toaster stays well under half of either dimension so several can pass. The current art is 56×40.
+- Body: glossy chrome, lighter on the top and front, darker olive/grey on the lower body and the leading side, two red-brown slot stripes on the top, a small lever.
+- Wings: a matching feathered pair on the trailing side, three frames (up, level, down), ping-pong `0-1-2-1`. Body pixels are identical in every pose; only the wings change, and the silhouette must change, not just a pixel or two, or flapping disappears at 1×.
 - Wing period 220 ms at speed 1.0. Scale the period by `1 / layer_speed` but clamp to 140–360 ms so far toasters still flap and near ones do not buzz.
 - Animation advances on wall-clock time, not on frame count, so `--fps` changes smoothness only.
 
 Toast:
 
 - Plain slices only. No wings.
-- About 8×6 pixels. Hard cap 10×8.
-- Crust border plus a lighter crumb interior. Distinct from the toaster at a glance.
+- An isometric rounded rhombus: lighter golden center, darker brown crust. The current art is 30×26. Distinct from the toaster at a glance.
 
 ### Palette
 
@@ -110,28 +109,47 @@ Original colors, not sampled from existing screensaver assets.
 | Index | Role | Hex |
 | ---: | --- | --- |
 | 0 | transparent | — |
-| 1 | outline / slot | `#1C1C1F` |
-| 2 | toaster dark | `#5C6168` |
-| 3 | toaster body | `#8E939A` |
-| 4 | toaster highlight | `#E4E7EB` |
-| 5 | wing shade | `#C8C2B4` |
-| 6 | wing | `#F4F1EA` |
-| 7 | toast crust | `#8A4E1A` |
-| 8 | toast body | `#C47A32` |
-| 9 | toast crumb | `#E0A45A` |
+| 1 | outline | `#1C1E24` |
+| 2 | highlight | `#F0F4F8` |
+| 3 | light silver | `#C4CCD4` |
+| 4 | mid silver | `#969C9E` |
+| 5 | dark silver | `#4E545C` |
+| 6 | olive | `#6A6234` |
+| 7 | olive deep | `#3A3214` |
+| 8 | slot | `#14110E` |
+| 9 | slot stripe | `#9C3C1C` |
+| 10 | slot glow | `#FF8C28` |
+| 11 | lever | `#3A3E42` |
+| 12 | feet | `#4A4030` |
+| 13 | wing | `#FFF8F0` |
+| 14 | wing shade | `#C8C0B0` |
+| 15 | feather line | `#8A8274` |
+| 16 | wing deep | `#6E6858` |
+| 17 | crust dark | `#6A3010` |
+| 18 | crust | `#C47830` |
+| 19 | toast | `#CE8A3A` |
+| 20 | toast light | `#F0C878` |
+| 21 | crumb | `#F4E0A8` |
+| 22 | thickness | `#8B4E1C` |
 
-Toaster uses 1–6. Toast uses 7–9. Apply the layer RGB scale after palette lookup.
+Toaster uses 1–16. Toast uses 17–22. Shades stay apart in the 256-color fallback. Apply the layer RGB scale after palette lookup.
 
 ## Rendering
 
-Coordinate system: pixel `(0, 0)` is the top-left of the terminal. Cell `(col, row)` covers pixels `(col, row * 2)` and `(col, row * 2 + 1)`. A terminal of `cols × rows` is a framebuffer of `cols × (rows * 2)` pixels.
+Coordinate system: pixel `(0, 0)` is the top-left of the terminal. Cell `(col, row)` covers pixels `(col * 2 + dx, row * 4 + dy)` for `dx` in `0..2` and `dy` in `0..4`. A terminal of `cols × rows` is a framebuffer of `(cols * 2) × (rows * 4)` pixels.
 
-Each dirty cell is the upper half block `▀` (U+2580):
+Each dirty cell is one braille character in U+2800–U+28FF. Dot bits:
 
-- foreground truecolor = top pixel
-- background truecolor = bottom pixel
+```
+(0,0)=dot1 0x01    (1,0)=dot4 0x08
+(0,1)=dot2 0x02    (1,1)=dot5 0x10
+(0,2)=dot3 0x04    (1,2)=dot6 0x20
+(0,3)=dot7 0x40    (1,3)=dot8 0x80
+```
 
-Both pixels black still emits `▀` (or a space) with explicit `#000000` foreground and background. Do not emit `CSI 0 m` mid-frame; a reset would reveal the theme background. Reset only inside `restore()`.
+A dot is lit when its pixel is not `#000000`. The cell's single foreground is the integer average of the lit dots (`sum / count` per channel, truncating; unlit dots are excluded). Background stays explicit `#000000`. The braille pattern is part of the diff key, so a same-color cell with a different dot pattern is rewritten.
+
+A fully black cell still paints explicit `#000000` foreground and background (U+2800 is fine). Do not emit `CSI 0 m` mid-frame; a reset would reveal the theme background. Reset only inside `restore()`.
 
 Pipeline each tick:
 
@@ -198,7 +216,7 @@ No `anyhow` / `color-eyre`. The app has a handful of I/O errors; `std::io::Resul
 
 No `ctrlc` crate unless the Windows handler proves awkward with crossterm alone. Prefer a small OS handler next to `restore()` over an extra dependency.
 
-**Ratatui: do not use it.** The screen is a pixel framebuffer, not widgets or layout. Ratatui's cell `Buffer` and diff overlap what we need, but we would still write the half-block blitter and then translate into Ratatui's buffer and `CrosstermBackend`. Diff quality is the flicker strategy, and it should live in our code where we can test it. Ratatui is worth revisiting only if we add a real text UI.
+**Ratatui: do not use it.** The screen is a pixel framebuffer, not widgets or layout. Ratatui's cell `Buffer` and diff overlap what we need, but we would still write the braille blitter and then translate into Ratatui's buffer and `CrosstermBackend`. Diff quality is the flicker strategy, and it should live in our code where we can test it. Ratatui is worth revisiting only if we add a real text UI.
 
 Rust edition 2021. Planning MSRV: 1.74 (confirm when `Cargo.toml` is written). Commit `Cargo.lock`; this is a binary, not a library.
 
@@ -262,7 +280,7 @@ Hard requirements:
 In-module unit tests. No tty required. No snapshot images of third-party art.
 
 - **Color.** Truecolor SGR for a known RGB. Ansi256 matches the locked vectors in Rendering: `(0,0,0) → 16`, `(255,255,255) → 255`, `(255,0,0) → 196`, `(128,128,128) → 244`.
-- **Encode.** Two stacked pixels become one `▀` with fg = top and bg = bottom. A pair of black pixels carries explicit black, not a reset.
+- **Encode.** Eight subpixels become one braille character. Lit dots follow the bit table above. Foreground is the integer average of the lit dots; background is explicit black. A black cell carries explicit black, not a reset. A same-color, different-pattern cell is dirty.
 - **Diff.** Encoding the same cells twice yields an empty write. Changing one cell yields a write that mentions that cell and does not rewrite an unchanged run elsewhere. Builder test can compare the output string.
 - **Blit.** A sprite with a transparent hole leaves the destination pixel untouched. Clipping draws the on-screen part only.
 - **World.** `step` with a fixed `dt` moves by `v * dt`. An entity placed one pixel from the left edge respawns with `x` at the right entry or `y` above the top, never in the interior. Two worlds with the same seed, size, config, and tick count have equal positions (compare after N steps). Spawn on a sparse screen produces no expanded-AABB intersections.

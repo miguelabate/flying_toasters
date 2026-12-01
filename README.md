@@ -1,6 +1,6 @@
 # flying-toasters
 
-A small terminal screensaver in the spirit of Flying Toasters. The sprites are original pixel art, drawn with Unicode half-block characters so each cell shows two pixels (foreground = top, background = bottom).
+A small terminal screensaver in the spirit of Flying Toasters. The sprites are original pixel art, drawn with Unicode braille dots so each cell is a 2×4 grid (one foreground color, the average of the lit dots, on an explicit black background).
 
 The binary takes over a terminal and draws original pixel-art toasters and plain toast flying toward the lower left. Far sprites are slower and dimmer; nothing is scaled. Wings flap on a wall clock. Any key or Ctrl-C restores the terminal.
 

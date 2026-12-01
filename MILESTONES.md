@@ -20,6 +20,8 @@ Ordered, shippable steps. Each one ends with `cargo test` passing and a binary y
 
 ## 2. Half-block framebuffer
 
+Rendering later switched from half-blocks (`▀`) to braille dots (U+2800–U+28FF). This milestone is the historical record of the first framebuffer; the living description is in [SPEC.md](SPEC.md).
+
 **Size:** medium
 
 **Goal:** Pixels show up as `▀` cells, and a quiet frame does not redraw the screen.
