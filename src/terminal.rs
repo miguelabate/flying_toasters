@@ -3,7 +3,11 @@
 //! [`TerminalGuard`] enters the alternate screen, raw mode, and a hidden
 //! cursor. [`restore`] is the single idempotent exit path: `Drop`, the panic
 //! hook, and the Ctrl-C handler all call it. Calling it twice is safe.
+//!
+//! The frame loop waits in [`poll_session`] (`event::poll`), so idle time is
+//! a sleep. A resize is reported instead of ignored.
 
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,8 +23,24 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
 };
 
+use crate::color::{self, ColorMode, Rgb};
+
 /// Explicit `#000000`. ANSI "black" follows the theme and is not this color.
 const BLACK: Color = Color::Rgb { r: 0, g: 0, b: 0 };
+
+/// Pause the simulation when either dimension is below these.
+///
+/// The pair lives here so the loop and the message share one definition.
+pub const MIN_COLS: u16 = 40;
+pub const MIN_ROWS: u16 = 12;
+
+/// Centered while the terminal is below [`MIN_COLS`]×[`MIN_ROWS`].
+pub const TOO_SMALL_MESSAGE: &str = "terminal too small";
+
+const MESSAGE_FG: Rgb = Rgb::new(255, 255, 255);
+
+/// How many already-queued events to fold into one resize. Bounds a drag storm.
+const RESIZE_DRAIN: usize = 32;
 
 /// Set while the terminal is in the session state that [`restore`] undoes.
 ///
@@ -124,28 +144,104 @@ fn queue_hidden_black_frame(out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-/// Wait until `timeout` elapses or the user quits.
+/// What [`poll_session`] observed before the frame deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// A key press (including Ctrl-C as a byte) or a paste. Releases are ignored.
+    Quit,
+    /// Latest terminal size, columns then rows.
+    Resize(u16, u16),
+    /// The timeout elapsed. Idle time was spent inside `event::poll`.
+    Timeout,
+}
+
+/// True when the simulation should pause instead of drawing the flock.
+pub const fn is_too_small(cols: u16, rows: u16) -> bool {
+    cols < MIN_COLS || rows < MIN_ROWS
+}
+
+/// Wait until `timeout` elapses, the user quits, or the terminal is resized.
 ///
-/// Returns `true` when a key press (including Ctrl-C as a byte) or a paste
-/// should end the session. Resize and key-release events are ignored, and the
-/// wait is `event::poll`, so an idle frame sleeps instead of spinning.
-pub fn poll_quit(timeout: Duration) -> io::Result<bool> {
+/// The wait is `event::poll`, so an idle frame sleeps instead of spinning.
+/// Key releases are ignored. A burst of resizes collapses to the latest size.
+pub fn poll_session(timeout: Duration) -> io::Result<SessionEvent> {
     let deadline = Instant::now() + timeout;
     loop {
         let now = Instant::now();
-        if now >= deadline {
-            return Ok(false);
-        }
-        if event::poll(deadline.saturating_duration_since(now))? {
-            match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => return Ok(true),
-                Event::Paste(_) => return Ok(true),
-                _ => {}
-            }
+        let wait = if now >= deadline {
+            Duration::ZERO
         } else {
-            return Ok(false);
+            deadline.saturating_duration_since(now)
+        };
+        if !event::poll(wait)? {
+            return Ok(SessionEvent::Timeout);
+        }
+        match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => return Ok(SessionEvent::Quit),
+            Event::Paste(_) => return Ok(SessionEvent::Quit),
+            Event::Resize(cols, rows) => return drain_resize(cols, rows),
+            _ => {
+                if Instant::now() >= deadline {
+                    return Ok(SessionEvent::Timeout);
+                }
+            }
         }
     }
+}
+
+/// Read a few already-queued events so a drag does not paint every SIGWINCH.
+fn drain_resize(cols: u16, rows: u16) -> io::Result<SessionEvent> {
+    let mut latest = (cols, rows);
+    for _ in 0..RESIZE_DRAIN {
+        if !event::poll(Duration::ZERO)? {
+            break;
+        }
+        match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => return Ok(SessionEvent::Quit),
+            Event::Paste(_) => return Ok(SessionEvent::Quit),
+            Event::Resize(next_cols, next_rows) => latest = (next_cols, next_rows),
+            _ => {}
+        }
+    }
+    let (cols, rows) = crossterm::terminal::size().unwrap_or(latest);
+    Ok(SessionEvent::Resize(cols, rows))
+}
+
+/// Clear to explicit black and draw [`TOO_SMALL_MESSAGE`], centered.
+///
+/// One write, wrapped in a synchronized update, so the clear and the text
+/// land together. Does not emit `CSI 0 m`. A zero dimension writes nothing.
+/// The string is cleared and reused; this is not a per-frame path.
+pub fn write_too_small(out: &mut String, cols: u16, rows: u16, mode: ColorMode) {
+    out.clear();
+    if cols == 0 || rows == 0 {
+        return;
+    }
+    let len = TOO_SMALL_MESSAGE.len();
+    let visible = if len > usize::from(cols) {
+        usize::from(cols)
+    } else {
+        len
+    };
+    let col = (usize::from(cols) - visible) / 2;
+    let row = usize::from(rows.saturating_sub(1) / 2);
+
+    out.reserve(160);
+    out.push_str("\u{1b}[?2026h");
+    out.push_str("\u{1b}[");
+    color::write_sgr_params(out, false, Rgb::BLACK, mode);
+    out.push(';');
+    color::write_sgr_params(out, true, Rgb::BLACK, mode);
+    out.push('m');
+    out.push_str("\u{1b}[2J");
+    let _ = write!(out, "\u{1b}[{};{}H", row + 1, col + 1);
+    out.push_str("\u{1b}[");
+    color::write_sgr_params(out, true, MESSAGE_FG, mode);
+    out.push(';');
+    color::write_sgr_params(out, false, Rgb::BLACK, mode);
+    out.push('m');
+    out.push_str(&TOO_SMALL_MESSAGE[..visible]);
+    out.push_str("\u{1b}[?2026l");
 }
 
 /// Install a panic hook that restores the terminal before the default printer.
@@ -164,9 +260,11 @@ pub fn install_panic_hook() {
 
 /// Restore and exit when Ctrl-C arrives as a signal rather than a key.
 ///
-/// Raw mode delivers Ctrl-C as the byte `0x03`, which the main loop treats as
-/// a key. This handler covers a real `SIGINT` (and, on Windows, a console
-/// control event), which does not arrive as input.
+/// Raw mode delivers Ctrl-C as the byte `0x03`, which [`poll_session`] treats
+/// as a key. This handler covers a real `SIGINT` (and, on Windows, a console
+/// control event). It calls [`restore`] — the same function as
+/// [`TerminalGuard`]'s `Drop` and the panic hook — because `process::exit`
+/// skips destructors. A later `restore` is a no-op.
 pub fn install_ctrlc_handler() -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -341,9 +439,10 @@ mod tests {
 
     use super::test_restore;
     use super::{
-        queue_hidden_black_frame, queue_restore, restore, EnterAlternateScreen, TerminalGuard,
-        SESSION_ACTIVE,
+        is_too_small, queue_hidden_black_frame, queue_restore, restore, write_too_small,
+        EnterAlternateScreen, TerminalGuard, MIN_COLS, MIN_ROWS, SESSION_ACTIVE, TOO_SMALL_MESSAGE,
     };
+    use crate::color::ColorMode;
     use crossterm::queue;
 
     /// Session flag and apply counter are process-global; keep these serialized.
@@ -425,5 +524,49 @@ mod tests {
             !text.contains("\u{1b}[0m"),
             "the frame must not reset SGR: {text:?}"
         );
+    }
+
+    #[test]
+    fn minimum_size_is_the_only_pause_threshold() {
+        assert!(!is_too_small(MIN_COLS, MIN_ROWS));
+        assert!(is_too_small(MIN_COLS - 1, MIN_ROWS));
+        assert!(is_too_small(MIN_COLS, MIN_ROWS - 1));
+        assert!(is_too_small(0, 0));
+    }
+
+    #[test]
+    fn too_small_message_is_centered_and_does_not_reset_sgr() {
+        let mut out = String::new();
+        write_too_small(&mut out, MIN_COLS, MIN_ROWS, ColorMode::Truecolor);
+        // 40×12, 18 columns of text: col (40-18)/2 = 11 → CUP column 12.
+        // row (12-1)/2 = 5 → CUP row 6.
+        assert!(out.contains("\u{1b}[6;12H"), "{out:?}");
+        assert!(out.contains(TOO_SMALL_MESSAGE), "{out:?}");
+        assert_eq!(out.matches(TOO_SMALL_MESSAGE).count(), 1);
+        assert!(out.starts_with("\u{1b}[?2026h"), "{out:?}");
+        assert!(out.ends_with("\u{1b}[?2026l"), "{out:?}");
+        assert!(out.contains("38;2;255;255;255"), "{out:?}");
+        assert!(out.contains("48;2;0;0;0"), "{out:?}");
+        assert!(!out.contains("\u{1b}[0m"), "{out:?}");
+
+        write_too_small(&mut out, 80, 24, ColorMode::Truecolor);
+        // row (24-1)/2 = 11 → 12; col (80-18)/2 = 31 → 32.
+        assert!(out.contains("\u{1b}[12;32H"), "{out:?}");
+        assert_eq!(out.matches(TOO_SMALL_MESSAGE).count(), 1);
+
+        write_too_small(&mut out, 10, 5, ColorMode::Ansi256);
+        assert!(out.contains("terminal t"), "{out:?}");
+        assert!(!out.contains(TOO_SMALL_MESSAGE), "{out:?}");
+        // row (5-1)/2 = 2 → CUP row 3, clipped text starts at column 1.
+        assert!(out.contains("\u{1b}[3;1H"), "{out:?}");
+        assert!(out.contains("38;5;255"), "{out:?}");
+        assert!(out.contains("48;5;16"), "{out:?}");
+        assert!(!out.contains("38;2;"), "{out:?}");
+        assert!(!out.contains("\u{1b}[0m"), "{out:?}");
+
+        write_too_small(&mut out, 0, 8, ColorMode::Truecolor);
+        assert!(out.is_empty());
+        write_too_small(&mut out, 8, 0, ColorMode::Truecolor);
+        assert!(out.is_empty());
     }
 }

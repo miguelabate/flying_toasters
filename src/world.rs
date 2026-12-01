@@ -17,7 +17,10 @@ use crate::sprites::{PALETTE, TOAST, TOASTER};
 pub const BASE_VX: f32 = -10.0;
 pub const BASE_VY: f32 = 4.0;
 
-/// A hitch longer than this does not teleport sprites.
+/// Maximum simulated step, in seconds (50 ms).
+///
+/// A hitch longer than this does not teleport sprites. This is the only
+/// copy of that limit.
 pub const DT_MAX: f32 = 0.05;
 
 const SPAWN_MARGIN: f32 = 2.0;
@@ -147,11 +150,7 @@ impl World {
     }
 
     pub fn step(&mut self, dt: f32) {
-        let dt = if dt.is_finite() {
-            dt.clamp(0.0, DT_MAX)
-        } else {
-            DT_MAX
-        };
+        let dt = clamped_dt(dt);
         let speed = self.speed;
         for entity in &mut self.entities {
             let scale = entity.layer.speed();
@@ -187,6 +186,36 @@ impl World {
                     blit_with_brightness(fb, sprite, entity.x, entity.y, &PALETTE, brightness);
                 }
             }
+        }
+    }
+
+    /// Keep sprites that still intersect the new screen. The rest enter from
+    /// the top or right edge of that screen, never the interior.
+    ///
+    /// Size is updated first so entry positions use the new edges.
+    pub fn resize(&mut self, pixel_width: u16, pixel_height: u16) {
+        self.pixel_w = f32::from(pixel_width);
+        self.pixel_h = f32::from(pixel_height);
+        for index in 0..self.entities.len() {
+            let on_screen = sprite_on_screen(&self.entities[index], self.pixel_w, self.pixel_h);
+            if !on_screen {
+                self.respawn(index);
+            }
+        }
+    }
+
+    /// True when this flock was already laid out for `pixel_width` × `pixel_height`.
+    pub fn screen_is(&self, pixel_width: u16, pixel_height: u16) -> bool {
+        self.pixel_w == f32::from(pixel_width) && self.pixel_h == f32::from(pixel_height)
+    }
+
+    /// Place every entity on an entry edge. Used when the flock has not been
+    /// shown yet, so a later grow cannot keep a sprite in the interior.
+    pub fn respawn_all(&mut self, pixel_width: u16, pixel_height: u16) {
+        self.pixel_w = f32::from(pixel_width);
+        self.pixel_h = f32::from(pixel_height);
+        for index in 0..self.entities.len() {
+            self.respawn(index);
         }
     }
 
@@ -252,6 +281,24 @@ impl World {
             .iter()
             .enumerate()
             .any(|(index, other)| skip != Some(index) && expanded_overlap(candidate, other))
+    }
+}
+
+/// Overlap with the half-open screen `[0, width) × [0, height)`. A point on
+/// the far edge does not intersect, matching a blit that would clip it away.
+fn sprite_on_screen(entity: &Entity, pixel_w: f32, pixel_h: f32) -> bool {
+    if pixel_w <= 0.0 || pixel_h <= 0.0 {
+        return false;
+    }
+    let (width, height) = entity.kind.size();
+    entity.x < pixel_w && entity.x + width > 0.0 && entity.y < pixel_h && entity.y + height > 0.0
+}
+
+fn clamped_dt(dt: f32) -> f32 {
+    if dt.is_finite() {
+        dt.clamp(0.0, DT_MAX)
+    } else {
+        DT_MAX
     }
 }
 
@@ -342,6 +389,39 @@ mod tests {
         }
     }
 
+    fn toast_at(x: f32, y: f32) -> Entity {
+        Entity {
+            kind: Kind::Toast,
+            layer: Layer::Far,
+            x,
+            y,
+            flap_offset_ms: 0,
+        }
+    }
+
+    fn is_entry(entity: &Entity, pixel_w: f32, pixel_h: f32) -> bool {
+        let (_, height) = entity.kind.size();
+        let from_right = (entity.x - (pixel_w + SPAWN_MARGIN)).abs() < 0.02
+            && (0.0..pixel_h * 0.7).contains(&entity.y);
+        let from_top = (entity.y - (-height - SPAWN_MARGIN)).abs() < 0.02
+            && entity.x >= pixel_w * 0.3 - 0.02
+            && entity.x < pixel_w + 0.02;
+        from_right || from_top
+    }
+
+    fn is_interior(entity: &Entity, pixel_w: f32, pixel_h: f32) -> bool {
+        entity.x >= 0.0 && entity.x < pixel_w && entity.y >= 0.0 && entity.y < pixel_h
+    }
+
+    /// Spec geometry, written out so the test does not call the production predicate.
+    fn intersects_screen(entity: &Entity, pixel_w: f32, pixel_h: f32) -> bool {
+        let (width, height) = entity.kind.size();
+        entity.x < pixel_w
+            && entity.x + width > 0.0
+            && entity.y < pixel_h
+            && entity.y + height > 0.0
+    }
+
     #[test]
     fn step_moves_by_velocity_times_dt_and_clamps() {
         let mut world = world(1, 1, 800, 600);
@@ -357,6 +437,146 @@ mod tests {
         let dt = DT_MAX;
         assert!((world.entities[0].x - (x + BASE_VX * 0.6 * dt)).abs() < 1e-3);
         assert!((world.entities[0].y - (y + BASE_VY * 0.6 * dt)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_stalled_tick_does_not_teleport() {
+        for stall in [1.0_f32, 100.0, f32::INFINITY, f32::NAN] {
+            let mut stalled = world(3, 1, 800, 600);
+            let mut capped = world(3, 1, 800, 600);
+            stalled.entities[0] = mid_at(200.0, 80.0);
+            capped.entities[0] = mid_at(200.0, 80.0);
+            stalled.step(stall);
+            capped.step(DT_MAX);
+            assert_eq!(
+                stalled.entities[0].x.to_bits(),
+                capped.entities[0].x.to_bits(),
+                "stall {stall}"
+            );
+            assert_eq!(
+                stalled.entities[0].y.to_bits(),
+                capped.entities[0].y.to_bits(),
+                "stall {stall}"
+            );
+        }
+
+        let mut world = world(3, 1, 800, 600);
+        world.entities[0] = mid_at(200.0, 80.0);
+        world.step(1.0);
+        let teleported_x = 200.0 + BASE_VX * 1.0;
+        assert!(
+            (world.entities[0].x - teleported_x).abs() > 1.0,
+            "a one-second hitch must not apply the full dt"
+        );
+        assert!((world.entities[0].x - (200.0 + BASE_VX * DT_MAX)).abs() < 1e-3);
+        assert!((world.entities[0].y - (80.0 + BASE_VY * DT_MAX)).abs() < 1e-3);
+        assert_eq!(clamped_dt(1.0).to_bits(), DT_MAX.to_bits());
+    }
+
+    #[test]
+    fn resize_keeps_intersecting_sprites_and_respawns_the_rest() {
+        let new_w = 200u16;
+        let new_h = 120u16;
+        let pw = f32::from(new_w);
+        let ph = f32::from(new_h);
+        let (tw, th) = Kind::Toaster.size();
+        let (sw, sh) = Kind::Toast.size();
+
+        // Larger than the resize target, so a sprite can be on the old screen
+        // and still miss the new one.
+        let mut flock = world(11, 10, 400, 300);
+        let cases = [
+            (mid_at(12.0, 8.0), true),
+            (mid_at(1.0 - tw, 8.0), true),
+            (mid_at(pw - 1.0, 8.0), true),
+            (mid_at(12.0, ph - 1.0), true),
+            (toast_at(4.0, 1.0 - sh), true),
+            (mid_at(-tw, 8.0), false),
+            (mid_at(pw, 8.0), false),
+            (mid_at(12.0, ph), false),
+            (mid_at(30.0, -th - 1.0), false),
+            // Same origin as the hanging toaster above. Toast is narrower, so
+            // this one is fully past the left edge.
+            (toast_at(1.0 - tw, 8.0), false),
+        ];
+        assert!(
+            1.0 - tw + sw <= 0.0,
+            "toast at the toaster's left hang must miss"
+        );
+        assert_eq!(flock.entities.len(), cases.len());
+
+        for (index, (entity, _)) in cases.iter().enumerate() {
+            flock.entities[index] = *entity;
+            flock.entities[index].flap_offset_ms = index as u64;
+            flock.entities[index].layer = match index % 3 {
+                0 => Layer::Far,
+                1 => Layer::Mid,
+                _ => Layer::Near,
+            };
+        }
+        let before = flock.entities.clone();
+        flock.resize(new_w, new_h);
+        assert_eq!(flock.entities.len(), before.len());
+        assert!(flock.screen_is(new_w, new_h));
+
+        for (index, (_, keep)) in cases.iter().enumerate() {
+            let entity = &flock.entities[index];
+            let prior = &before[index];
+            assert_eq!(entity.kind, prior.kind, "{index}");
+            assert_eq!(entity.layer, prior.layer, "{index}");
+            assert_eq!(entity.flap_offset_ms, prior.flap_offset_ms, "{index}");
+            if *keep {
+                assert!(
+                    intersects_screen(prior, pw, ph),
+                    "fixture {index} should intersect the new screen"
+                );
+                assert_eq!(entity.x.to_bits(), prior.x.to_bits(), "kept {index}");
+                assert_eq!(entity.y.to_bits(), prior.y.to_bits(), "kept {index}");
+            } else {
+                assert!(
+                    !intersects_screen(prior, pw, ph),
+                    "fixture {index} should miss the new screen"
+                );
+                assert!(
+                    is_entry(entity, pw, ph),
+                    "respawn {index} must use the new entry edges: {entity:?}"
+                );
+                assert!(
+                    !is_interior(entity, pw, ph),
+                    "respawn {index} landed in the interior: {entity:?}"
+                );
+                assert_ne!(
+                    (entity.x.to_bits(), entity.y.to_bits()),
+                    (prior.x.to_bits(), prior.y.to_bits()),
+                    "respawn {index} kept the old position"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn respawn_all_uses_the_new_entry_edges() {
+        let mut flock = world(4, 4, 40, 20);
+        for entity in &mut flock.entities {
+            entity.x = 10.0;
+            entity.y = 10.0;
+        }
+        flock.respawn_all(180, 90);
+        assert!(flock.screen_is(180, 90));
+        for entity in &flock.entities {
+            assert!(is_entry(entity, 180.0, 90.0), "{entity:?}");
+            assert!(!is_interior(entity, 180.0, 90.0), "{entity:?}");
+        }
+    }
+
+    #[test]
+    fn resize_to_an_empty_screen_does_not_panic() {
+        let mut flock = world(2, 3, 80, 40);
+        let count = flock.entities.len();
+        flock.resize(0, 0);
+        flock.step(1.0);
+        flock.resize(80, 40);
+        assert_eq!(flock.entities.len(), count);
     }
 
     #[test]
