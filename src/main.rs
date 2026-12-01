@@ -1,6 +1,6 @@
 //! Flying toasters terminal screensaver.
 //!
-//! The frame loop diffs a half-block framebuffer. A flock flies from the
+//! The frame loop diffs a braille-dot framebuffer. A flock flies from the
 //! top-right toward the bottom-left. Far sprites are slower and dimmer.
 //! Resize rebuilds the buffers and full-paints. Below the minimum size the
 //! simulation pauses. The loop sleeps in `event::poll`.
@@ -46,7 +46,7 @@ fn run(config: &cli::Config) -> io::Result<()> {
     let mode = config.color_mode();
     let frame_budget = config.frame_budget();
     let mut fb = Framebuffer::new(cols, rows);
-    let mut world = World::from_config(config, fb.cols(), fb.pixel_rows());
+    let mut world = World::from_config(config, fb.pixel_cols(), fb.pixel_rows());
     // A flock spawned on a too-small screen must not be kept when the window
     // grows: those entry edges would sit in the interior.
     let mut placed = !terminal::is_too_small(cols, rows);
@@ -97,7 +97,7 @@ fn run(config: &cli::Config) -> io::Result<()> {
 }
 
 fn layout_flock(world: &mut World, fb: &Framebuffer, placed: &mut bool) {
-    let width = fb.cols();
+    let width = fb.pixel_cols();
     let height = fb.pixel_rows();
     if !*placed {
         world.respawn_all(width, height);

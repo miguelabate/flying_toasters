@@ -364,12 +364,12 @@ mod pty {
         let text = String::from_utf8_lossy(&seen);
         let frames = sync_frames(&text);
         assert!(frames.len() >= 2, "{text:?}");
-        let first_blocks = frames[0].chars().filter(|ch| *ch == '\u{2580}').count();
-        assert!(first_blocks > 100, "first frame paints the screen");
+        let first_glyphs = braille_glyphs(frames[0]);
+        assert!(first_glyphs > 100, "first frame paints the screen");
         assert!(
             frames.iter().skip(1).any(|frame| {
-                let blocks = frame.chars().filter(|ch| *ch == '\u{2580}').count();
-                blocks > 0 && blocks < first_blocks / 2
+                let glyphs = braille_glyphs(frame);
+                glyphs > 0 && glyphs < first_glyphs / 2
             }),
             "later frames should be partial updates"
         );
@@ -457,6 +457,13 @@ mod pty {
             }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn braille_glyphs(frame: &str) -> usize {
+        frame
+            .chars()
+            .filter(|ch| ('\u{2800}'..='\u{28FF}').contains(ch))
+            .count()
     }
 
     fn sync_frames(text: &str) -> Vec<&str> {

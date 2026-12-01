@@ -14,8 +14,11 @@ use crate::sprite::{blit, blit_with_brightness, wing_frame, WING_PERIOD};
 use crate::sprites::{PALETTE, TOAST, TOASTER};
 
 /// Mid-layer velocity at speed 1. Pixels per second. x decreases, y increases.
-pub const BASE_VX: f32 = -10.0;
-pub const BASE_VY: f32 = 4.0;
+///
+/// Doubled from the half-block grid (`-10`, `+4`) so an 80-column terminal
+/// (160 pixels wide) still takes about eight seconds to cross.
+pub const BASE_VX: f32 = -20.0;
+pub const BASE_VY: f32 = 8.0;
 
 /// Maximum simulated step, in seconds (50 ms).
 ///
@@ -23,8 +26,8 @@ pub const BASE_VY: f32 = 4.0;
 /// copy of that limit.
 pub const DT_MAX: f32 = 0.05;
 
-const SPAWN_MARGIN: f32 = 2.0;
-const SEPARATION: f32 = 4.0;
+const SPAWN_MARGIN: f32 = 4.0;
+const SEPARATION: f32 = 8.0;
 const SPAWN_TRIES: usize = 8;
 
 /// World knobs assembled from the CLI config. Defaults live in [`Config`].
@@ -427,8 +430,8 @@ mod tests {
         let mut world = world(1, 1, 800, 600);
         world.entities[0] = mid_at(100.0, 50.0);
         world.step(0.01);
-        assert!((world.entities[0].x - 99.9).abs() < 1e-3);
-        assert!((world.entities[0].y - 50.04).abs() < 1e-3);
+        assert!((world.entities[0].x - 99.8).abs() < 1e-3);
+        assert!((world.entities[0].y - 50.08).abs() < 1e-3);
 
         world.entities[0].layer = Layer::Far;
         let x = world.entities[0].x;
@@ -747,13 +750,32 @@ mod tests {
 
         fb.clear();
         world.draw(&mut fb, Duration::ZERO);
-        let frame = fb.present(ColorMode::Ansi256).to_string();
-        let scaled = scale_rgb(PALETTE[usize::from(index)], 0.65);
-        let full = crate::color::ansi256(PALETTE[usize::from(index)]);
+        // Mid silver is a solid block. Far encoding is that color scaled,
+        // never the canonical RGB. Ansi256 can collide after averaging, so
+        // the absence check is truecolor.
+        let body = PALETTE[4];
+        let scaled = scale_rgb(body, 0.65);
+        let full = crate::color::ansi256(body);
         let dimmed = crate::color::ansi256(scaled);
         assert_ne!(full, dimmed);
-        assert!(frame.contains(&format!("5;{dimmed}")));
-        assert!(!frame.contains(&format!("5;{full}")));
+        let truecolor = fb.present(ColorMode::Truecolor).to_string();
+        let scaled_sgr = format!("2;{};{};{}", scaled.r, scaled.g, scaled.b);
+        let full_sgr = format!("2;{};{};{}", body.r, body.g, body.b);
+        assert!(
+            truecolor.contains(&scaled_sgr),
+            "dimmed chrome missing from {truecolor}"
+        );
+        assert!(
+            !truecolor.contains(&full_sgr),
+            "unscaled chrome in a far-only frame"
+        );
+        fb.resize(fb.cols(), fb.rows());
+        let indexed = fb.present(ColorMode::Ansi256).to_string();
+        assert!(
+            indexed.contains(&format!("5;{dimmed}")),
+            "dimmed ansi missing from {indexed}"
+        );
+        assert!(!indexed.contains("38;2;"), "{indexed}");
     }
 
     #[test]
@@ -773,24 +795,29 @@ mod tests {
         world.draw(&mut fb, Duration::from_millis(10));
     }
 
-    /// Writes a few frames of the flying scene as PPM. Not part of CI.
+    /// Writes braille text and a PPM of a few frames. Not part of CI.
     ///
     /// `cargo test --bin flying-toasters -- --ignored preview_frames`
     #[test]
     #[ignore]
     fn preview_frames() {
-        let dir = std::path::Path::new("/opt/cursor/artifacts");
-        std::fs::create_dir_all(dir).expect("artifacts dir");
-        let mut world = world(7, 6, 240, 160);
-        let mut fb = Framebuffer::new(240, 80);
-        for (index, steps) in [(0, 80), (1, 40), (2, 40), (3, 40), (4, 40)] {
+        let dir = std::env::temp_dir().join("flying-toasters-preview");
+        std::fs::create_dir_all(&dir).expect("preview dir");
+        let cols = 80u16;
+        let rows = 24u16;
+        let mut fb = Framebuffer::new(cols, rows);
+        let mut world = world(7, 6, fb.pixel_cols(), fb.pixel_rows());
+        for (index, steps) in [(0, 40), (1, 20), (2, 20), (3, 30)] {
             for _ in 0..steps {
                 world.step(0.05);
             }
             fb.clear();
             world.draw(&mut fb, Duration::from_millis(index * 180));
-            let width = 240usize;
-            let height = 160usize;
+            let text = fb.plain_braille();
+            let text_path = dir.join(format!("frame-{index}.txt"));
+            std::fs::write(&text_path, &text).expect("braille text");
+            let width = fb.pixel_cols() as usize;
+            let height = fb.pixel_rows() as usize;
             let mut bytes = Vec::with_capacity(width * height * 3);
             for y in 0..height {
                 for x in 0..width {
@@ -798,11 +825,26 @@ mod tests {
                     bytes.extend_from_slice(&[color.r, color.g, color.b]);
                 }
             }
-            let path = dir.join(format!("flying-frame-{index}.ppm"));
+            let path = dir.join(format!("frame-{index}.ppm"));
             let mut file = std::fs::File::create(&path).expect("ppm");
             use std::io::Write;
             write!(file, "P6\n{width} {height}\n255\n").expect("header");
             file.write_all(&bytes).expect("pixels");
+        }
+        // One stationary pose of each sprite, so the art can be inspected
+        // without waiting for a spawn.
+        let poses = [
+            ("toaster-up", crate::sprites::TOASTER[0]),
+            ("toaster-level", crate::sprites::TOASTER[1]),
+            ("toaster-down", crate::sprites::TOASTER[2]),
+            ("toast", &crate::sprites::TOAST),
+        ];
+        for (name, sprite) in poses {
+            let cols = u16::from(sprite.width).div_ceil(2);
+            let rows = u16::from(sprite.height).div_ceil(4);
+            let mut sheet = Framebuffer::new(cols, rows);
+            crate::sprite::blit(&mut sheet, sprite, 0.0, 0.0, &PALETTE);
+            std::fs::write(dir.join(format!("{name}.txt")), sheet.plain_braille()).expect("pose");
         }
     }
 
